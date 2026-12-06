@@ -366,11 +366,11 @@ function createStubScene(width = 1280, height = 720) {
 }
 
 describe('M2c Night 20 Three-Phase Final Boss — Ink Sea Lord (墨海之主)', () => {
-  it('auto-spawns Ink Sea Lord on Night 20 tick 30 with 900,000 HP, 3 phases, unobstructed 1280x720 viewport spawn, and skips placeholder vanguards', () => {
+  it('auto-spawns Ink Sea Lord on Night 20 tick 30 with 600,000 HP, 3 phases, unobstructed 1280x720 viewport spawn, and skips placeholder vanguards', () => {
     expect(INK_SEA_LORD_ID).toBe('ink_sea_lord');
     expect(INK_SEA_LORD_NAME_ZH).toBe('墨海之主');
     expect(INK_SEA_LORD_NIGHT).toBe(20);
-    expect(INK_SEA_LORD_MAX_HP).toBe(900_000);
+    expect(INK_SEA_LORD_MAX_HP).toBe(600_000);
     expect(INK_SEA_LORD_MAX_PHASES).toBe(3);
     expect(INK_SEA_LORD_PHASE2_HP_FRAC).toBeCloseTo(2 / 3, 6);
     expect(INK_SEA_LORD_PHASE3_HP_FRAC).toBeCloseTo(1 / 3, 6);
@@ -420,8 +420,8 @@ describe('M2c Night 20 Three-Phase Final Boss — Ink Sea Lord (墨海之主)', 
     expect(snap30.boss).not.toBeNull();
     expect(snap30.boss!.bossId).toBe(INK_SEA_LORD_ID);
     expect(snap30.boss!.nameZh).toBe(INK_SEA_LORD_NAME_ZH);
-    expect(snap30.boss!.hp).toBe(900_000);
-    expect(snap30.boss!.maxHp).toBe(900_000);
+    expect(snap30.boss!.hp).toBe(600_000);
+    expect(snap30.boss!.maxHp).toBe(600_000);
     expect(snap30.boss!.phase).toBe(1);
     expect(snap30.boss!.maxPhases).toBe(3);
     expect(snap30.boss!.phaseTransitionTimer).toBe(0);
@@ -450,13 +450,13 @@ describe('M2c Night 20 Three-Phase Final Boss — Ink Sea Lord (墨海之主)', 
     expect(sim.getSnapshot().boss?.bossId).toBe(INK_SEA_LORD_ID);
   });
 
-  it('enforces 35% (315,000) single-hit / same-tick cap (5-Thunder & 5-Ember) and dual HP locks (600,000 -> Phase 2, 300,000 -> Phase 3) with 1.35s invuln & CC immunity without phase skipping', () => {
+  it('enforces 35% (210,000) single-hit / same-tick cap (5-Thunder & 5-Ember) and dual HP locks (400,000 -> Phase 2, 200,000 -> Phase 3) with 1.35s invuln & CC immunity without phase skipping', () => {
     const singleHitCap = Math.floor(INK_SEA_LORD_MAX_HP * INK_SEA_LORD_SINGLE_HIT_CAP_FRAC);
     const phase2Floor = Math.round(INK_SEA_LORD_MAX_HP * INK_SEA_LORD_PHASE2_HP_FRAC);
     const phase3Floor = Math.round(INK_SEA_LORD_MAX_HP * INK_SEA_LORD_PHASE3_HP_FRAC);
-    expect(singleHitCap).toBe(315_000);
-    expect(phase2Floor).toBe(600_000);
-    expect(phase3Floor).toBe(300_000);
+    expect(singleHitCap).toBe(210_000);
+    expect(phase2Floor).toBe(400_000);
+    expect(phase3Floor).toBe(200_000);
 
     const spellMock = createMockSpellEngine(
       makeBreakdown({
@@ -482,13 +482,13 @@ describe('M2c Night 20 Three-Phase Final Boss — Ink Sea Lord (墨海之主)', 
     const p = sim.getSnapshot().player;
     const boss = sim.spawnBoss(INK_SEA_LORD_ID, p.x + 150, p.y);
 
-    // 1) Moderate 200,000 hit stays Phase 1 (700,000 HP left)
-    const hit0 = hitBossWithBolt(sim, boss.x, boss.y, 200_000);
-    expect(boss.hp).toBe(700_000);
+    // 1) Moderate 150,000 hit stays Phase 1 (450,000 HP left, above 400,000 Phase 2 lock)
+    const hit0 = hitBossWithBolt(sim, boss.x, boss.y, 150_000);
+    expect(boss.hp).toBe(450_000);
     expect(sim.getSnapshot().boss!.phase).toBe(1);
     expect(hit0.some((e) => e.type === 'boss_phase_changed')).toBe(false);
 
-    // 2) Massive 5-Thunder multi-bounce + retrigger cast from 700k MUST lock at EXACTLY 600,000 (Phase 2), never skip!
+    // 2) Massive 5-Thunder multi-bounce + retrigger cast from 450k MUST lock at EXACTLY 400,000 (Phase 2), never skip!
     const p2Evs = stepAndCollect(sim, 1, {
       moveX: 0,
       moveY: 0,
@@ -623,7 +623,7 @@ describe('M2c Night 20 Three-Phase Final Boss — Ink Sea Lord (墨海之主)', 
     );
     stepAndCollect(sim, 1, { moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
     expect(500_000 - boss.hp).toBe(singleHitCap);
-    expect(boss.hp).toBe(185_000);
+    expect(boss.hp).toBe(290_000);
 
     // Reset boss HP to 500,000 and verify 5-Ember + 12 exploding mobs same-tick total is ALSO strictly capped at 315,000
     boss.hp = 500_000;
@@ -643,7 +643,7 @@ describe('M2c Night 20 Three-Phase Final Boss — Ink Sea Lord (墨海之主)', 
     }
     stepAndCollect(sim, 1, { moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
     expect(500_000 - boss.hp).toBe(singleHitCap);
-    expect(boss.hp).toBe(185_000);
+    expect(boss.hp).toBe(290_000);
 
     // Verify 5-Frost shatter + frozen bonus + nearby frozen mobs same-tick total is ALSO strictly capped at 315,000
     boss.hp = 500_000;
@@ -670,7 +670,7 @@ describe('M2c Night 20 Three-Phase Final Boss — Ink Sea Lord (墨海之主)', 
     }
     stepAndCollect(sim, 1, { moveX: 0, moveY: 0, dash: false, castIndices: [0, 1] });
     expect(500_000 - boss.hp).toBe(singleHitCap);
-    expect(boss.hp).toBe(185_000);
+    expect(boss.hp).toBe(290_000);
   });
 
   it('encroaches arena edges via inkSeaInset (0 -> 90 -> 185 -> 270), applies bounded periodic erosion with dash i-frame immunity, keeps center safe, and clears immediately on Boss kill', () => {
@@ -2195,14 +2195,14 @@ describe('M2c Night 20 Three-Phase Final Boss — Ink Sea Lord (墨海之主)', 
     audio.handleBossState(exposeSnap.boss);
     expect(chimeSpy).toHaveBeenCalledTimes(1);
 
-    // 3) 1.20x damage amplification during expose (100,000 -> 120,000), still strictly respecting 35% cap & 600k Phase 2 lock!
+    // 3) 1.20x damage amplification during expose (100,000 -> 120,000), still strictly respecting 35% cap & 400k Phase 2 lock!
     const hpBeforeAmp = boss.hp;
     hitBossWithBolt(sim, boss.x, boss.y, 100_000);
     expect(hpBeforeAmp - boss.hp).toBe(120_000);
 
-    // Huge hit while exposed MUST still stop at exact 600,000 Phase 2 floor AND clear exposeTimer to 0 immediately!
+    // Huge hit while exposed MUST still stop at exact 400,000 Phase 2 floor AND clear exposeTimer to 0 immediately!
     hitBossWithBolt(sim, boss.x, boss.y, 350_000);
-    expect(boss.hp).toBe(600_000);
+    expect(boss.hp).toBe(400_000);
     expect(sim.getSnapshot().boss!.phase).toBe(2);
     expect(sim.getSnapshot().boss!.exposeTimer).toBe(0);
 
@@ -2260,10 +2260,10 @@ describe('M2c Night 20 Three-Phase Final Boss — Ink Sea Lord (墨海之主)', 
     expect(vortexWavesSeen).toBe(3);
     expect(sawP3VortexFinalExpose).toBe(true);
 
-    // 6) Exposed single-hit cap strictly capped at 35% (315,000) even after 1.20x amplification!
+    // 6) Exposed single-hit cap strictly capped at 35% (210,000) even after 1.20x amplification!
     boss.hp = 500_000;
-    hitBossWithBolt(sim, boss.x, boss.y, 300_000); // 300k * 1.2 = 360k -> capped to 315k!
-    expect(500_000 - boss.hp).toBe(315_000);
+    hitBossWithBolt(sim, boss.x, boss.y, 300_000); // 300k * 1.2 = 360k -> capped to 210k!
+    expect(500_000 - boss.hp).toBe(210_000);
   });
 
   it('tightens ink_tide_surge rim to z.radius + p.radius * 0.45 and enforces >= 72px anti-point-blank mirror on summon_minions inside safe ink-sea bounds', () => {

@@ -9799,12 +9799,9 @@ export class ArenaRenderer {
     const innerW = w - wi * 2;
     const innerH = h - wi * 2;
     const phase = boss.phase;
-    const inset = clamp(boss.inkSeaInset ?? 0, 0, Math.min(innerW, innerH) * 0.45);
-    const targetInset = clamp(
-      boss.inkSeaTargetInset ?? 0,
-      0,
-      Math.min(innerW, innerH) * 0.45,
-    );
+    const maxInset = Math.max(0, Math.min(innerW, innerH) * 0.5);
+    const inset = clamp(boss.inkSeaInset ?? 0, 0, maxInset);
+    const targetInset = clamp(boss.inkSeaTargetInset ?? 0, 0, maxInset);
 
     if (inset > 0.5) {
       const midH = Math.max(0, innerH - inset * 2);
@@ -9828,72 +9825,74 @@ export class ArenaRenderer {
         g.fillRect(wi, safeMaxY + southShoreH, innerW, southDeepH);
       }
 
-      // 2. Soft inner ink-wash tide rim (20px translucent sumi-e wash bleeding inward)
-      const washBand = Math.min(20, inset * 0.55);
+      // 2. Soft inner ink-wash tide rim + wave crests + safe-zone highlight border (omitted once center is fully swallowed)
       const safeMinX = wi + inset;
       const safeMaxX = w - wi - inset;
       const safeMinY = wi + inset;
       const safeW = Math.max(0, safeMaxX - safeMinX);
       const safeH = Math.max(0, safeMaxY - safeMinY);
 
-      g.fillStyle(PALETTE.inkBlack, 0.24);
-      g.fillRect(safeMinX - washBand, safeMinY - washBand, safeW + washBand * 2, washBand);
-      g.fillRect(safeMinX - washBand, safeMaxY, safeW + washBand * 2, washBand);
-      g.fillRect(safeMinX - washBand, safeMinY, washBand, safeH);
-      g.fillRect(safeMaxX, safeMinY, washBand, safeH);
+      if (safeW > 0.5 && safeH > 0.5) {
+        const washBand = Math.min(20, inset * 0.55);
+        g.fillStyle(PALETTE.inkBlack, 0.24);
+        g.fillRect(safeMinX - washBand, safeMinY - washBand, safeW + washBand * 2, washBand);
+        g.fillRect(safeMinX - washBand, safeMaxY, safeW + washBand * 2, washBand);
+        g.fillRect(safeMinX - washBand, safeMinY, washBand, safeH);
+        g.fillRect(safeMaxX, safeMinY, washBand, safeH);
 
-      // 3. Undulating sumi-e ink wave crests along all 4 safe-zone inner edges
-      const waveAmp = phase >= 3 ? 6.5 : phase === 2 ? 5.2 : 4.0;
-      const waveT = this.renderTime * (phase >= 3 ? 3.8 : 2.8);
-      const rimColor = phase >= 3 ? DANGER_VERMILION : phase === 2 ? 0xa33728 : PALETTE.inkBlack;
+        // 3. Undulating sumi-e ink wave crests along all 4 safe-zone inner edges
+        const waveAmp = phase >= 3 ? 6.5 : phase === 2 ? 5.2 : 4.0;
+        const waveT = this.renderTime * (phase >= 3 ? 3.8 : 2.8);
+        const rimColor = phase >= 3 ? DANGER_VERMILION : phase === 2 ? 0xa33728 : PALETTE.inkBlack;
 
-      const q = this.graphicsQuality;
-      const hSegs = q === 'low' ? 8 : q === 'medium' ? 12 : 24;
-      const hStep = safeW / hSegs;
-      g.lineStyle(3.2, PALETTE.inkBlack, 0.9);
-      for (let s = 0; s < hSegs; s++) {
-        const x0 = safeMinX + s * hStep;
-        const x1 = x0 + hStep;
-        const off0 = Math.sin(waveT + s * 0.72) * waveAmp;
-        const off1 = Math.sin(waveT + (s + 1) * 0.72) * waveAmp;
-        g.lineBetween(x0, safeMinY + off0, x1, safeMinY + off1);
-        g.lineBetween(x0, safeMaxY - off0, x1, safeMaxY - off1);
-      }
-      const vSegs = q === 'low' ? 6 : q === 'medium' ? 8 : 16;
-      const vStep = safeH / vSegs;
-      for (let s = 0; s < vSegs; s++) {
-        const y0 = safeMinY + s * vStep;
-        const y1 = y0 + vStep;
-        const off0 = Math.cos(waveT + s * 0.78) * waveAmp;
-        const off1 = Math.cos(waveT + (s + 1) * 0.78) * waveAmp;
-        g.lineBetween(safeMinX + off0, y0, safeMinX + off1, y1);
-        g.lineBetween(safeMaxX - off0, y0, safeMaxX - off1, y1);
-      }
+        const q = this.graphicsQuality;
+        const hSegs = q === 'low' ? 8 : q === 'medium' ? 12 : 24;
+        const hStep = safeW / hSegs;
+        g.lineStyle(3.2, PALETTE.inkBlack, 0.9);
+        for (let s = 0; s < hSegs; s++) {
+          const x0 = safeMinX + s * hStep;
+          const x1 = x0 + hStep;
+          const off0 = Math.sin(waveT + s * 0.72) * waveAmp;
+          const off1 = Math.sin(waveT + (s + 1) * 0.72) * waveAmp;
+          g.lineBetween(x0, safeMinY + off0, x1, safeMinY + off1);
+          g.lineBetween(x0, safeMaxY - off0, x1, safeMaxY - off1);
+        }
+        const vSegs = q === 'low' ? 6 : q === 'medium' ? 8 : 16;
+        const vStep = safeH / vSegs;
+        for (let s = 0; s < vSegs; s++) {
+          const y0 = safeMinY + s * vStep;
+          const y1 = y0 + vStep;
+          const off0 = Math.cos(waveT + s * 0.78) * waveAmp;
+          const off1 = Math.cos(waveT + (s + 1) * 0.78) * waveAmp;
+          g.lineBetween(safeMinX + off0, y0, safeMinX + off1, y1);
+          g.lineBetween(safeMaxX - off0, y0, safeMaxX - off1, y1);
+        }
 
-      // Crisp inner highlight border framing the playable safe sanctuary
-      const isFinalStretchSea =
-        phase >= 3 &&
-        boss.phaseTransitionTimer <= 0 &&
-        boss.maxHp > 0 &&
-        boss.hp / boss.maxHp <= 0.2;
-      const seaUrg = isFinalStretchSea
-        ? this.isMotionReduced()
-          ? 0.82
-          : 0.58 + 0.42 * Math.sin(this.renderTime * 7.5)
-        : 0;
-      g.lineStyle(
-        isFinalStretchSea ? 3.2 : 2.0,
-        rimColor,
-        isFinalStretchSea ? 0.8 + 0.18 * seaUrg : phase >= 2 ? 0.78 : 0.62,
-      );
-      g.strokeRect(safeMinX, safeMinY, safeW, safeH);
-      if (q !== 'low') {
+        // Crisp inner highlight border framing the playable safe sanctuary
+        const isFinalStretchSea =
+          phase >= 3 &&
+          boss.phaseTransitionTimer <= 0 &&
+          boss.maxHp > 0 &&
+          boss.hp / boss.maxHp <= 0.2;
+        const seaUrg = isFinalStretchSea
+          ? this.isMotionReduced()
+            ? 0.82
+            : 0.58 + 0.42 * Math.sin(this.renderTime * 7.5)
+          : 0;
         g.lineStyle(
-          isFinalStretchSea ? 1.8 : 1.1,
-          isFinalStretchSea ? 0xfff3d6 : PALETTE.lanternWarm,
-          isFinalStretchSea ? 0.52 + 0.36 * seaUrg : phase >= 3 ? 0.55 : 0.3,
+          isFinalStretchSea ? 3.2 : 2.0,
+          rimColor,
+          isFinalStretchSea ? 0.8 + 0.18 * seaUrg : phase >= 2 ? 0.78 : 0.62,
         );
-        g.strokeRect(safeMinX + 2, safeMinY + 2, Math.max(0, safeW - 4), Math.max(0, safeH - 4));
+        g.strokeRect(safeMinX, safeMinY, safeW, safeH);
+        if (q !== 'low' && safeW > 4 && safeH > 4) {
+          g.lineStyle(
+            isFinalStretchSea ? 1.8 : 1.1,
+            isFinalStretchSea ? 0xfff3d6 : PALETTE.lanternWarm,
+            isFinalStretchSea ? 0.52 + 0.36 * seaUrg : phase >= 3 ? 0.55 : 0.3,
+          );
+          g.strokeRect(safeMinX + 2, safeMinY + 2, safeW - 4, safeH - 4);
+        }
       }
     }
 
@@ -9926,16 +9925,22 @@ export class ArenaRenderer {
         }
       }
 
+      const hasTargetH = tMaxY - tMinY > 0.5;
+      const hasTargetW = tMaxX - tMinX > 0.5;
       g.lineStyle(2.6, DANGER_VERMILION, dashPulse);
       for (let x = tMinX; x < tMaxX; x += stride) {
         const xEnd = Math.min(tMaxX, x + dashLen);
         g.lineBetween(x, tMinY, xEnd, tMinY);
-        g.lineBetween(x, tMaxY, xEnd, tMaxY);
+        if (hasTargetH) {
+          g.lineBetween(x, tMaxY, xEnd, tMaxY);
+        }
       }
       for (let y = tMinY; y < tMaxY; y += stride) {
         const yEnd = Math.min(tMaxY, y + dashLen);
         g.lineBetween(tMinX, y, tMinX, yEnd);
-        g.lineBetween(tMaxX, y, tMaxX, yEnd);
+        if (hasTargetW) {
+          g.lineBetween(tMaxX, y, tMaxX, yEnd);
+        }
       }
 
       // Animated inward-pointing chevrons along all 4 advancing sides pointing toward safe center (skipped on low)
@@ -9944,27 +9949,31 @@ export class ArenaRenderer {
         const chevHalf = 9;
         const chevDepth = 8;
         g.lineStyle(2.2, PALETTE.lanternWarm, 0.78 * dashPulse);
-        const hChevCount = q === 'medium' ? 3 : 5;
         const hChevSpan = tMaxX - tMinX;
-        for (let c = 1; c <= hChevCount; c++) {
-          const cx = tMinX + (hChevSpan * c) / (hChevCount + 1);
-          const topTipY = wi + inset + Math.min(bandDelta, 12 + chevShift);
-          const botTipY = h - wi - inset - Math.min(bandDelta, 12 + chevShift);
-          g.lineBetween(cx - chevHalf, topTipY - chevDepth, cx, topTipY);
-          g.lineBetween(cx + chevHalf, topTipY - chevDepth, cx, topTipY);
-          g.lineBetween(cx - chevHalf, botTipY + chevDepth, cx, botTipY);
-          g.lineBetween(cx + chevHalf, botTipY + chevDepth, cx, botTipY);
+        if (hChevSpan > 0.5) {
+          const hChevCount = q === 'medium' ? 3 : 5;
+          for (let c = 1; c <= hChevCount; c++) {
+            const cx = tMinX + (hChevSpan * c) / (hChevCount + 1);
+            const topTipY = wi + inset + Math.min(bandDelta, 12 + chevShift);
+            const botTipY = h - wi - inset - Math.min(bandDelta, 12 + chevShift);
+            g.lineBetween(cx - chevHalf, topTipY - chevDepth, cx, topTipY);
+            g.lineBetween(cx + chevHalf, topTipY - chevDepth, cx, topTipY);
+            g.lineBetween(cx - chevHalf, botTipY + chevDepth, cx, botTipY);
+            g.lineBetween(cx + chevHalf, botTipY + chevDepth, cx, botTipY);
+          }
         }
-        const vChevCount = q === 'medium' ? 2 : 3;
         const vChevSpan = tMaxY - tMinY;
-        for (let c = 1; c <= vChevCount; c++) {
-          const cy = tMinY + (vChevSpan * c) / (vChevCount + 1);
-          const leftTipX = wi + inset + Math.min(bandDelta, 12 + chevShift);
-          const rightTipX = w - wi - inset - Math.min(bandDelta, 12 + chevShift);
-          g.lineBetween(leftTipX - chevDepth, cy - chevHalf, leftTipX, cy);
-          g.lineBetween(leftTipX - chevDepth, cy + chevHalf, leftTipX, cy);
-          g.lineBetween(rightTipX + chevDepth, cy - chevHalf, rightTipX, cy);
-          g.lineBetween(rightTipX + chevDepth, cy + chevHalf, rightTipX, cy);
+        if (vChevSpan > 0.5) {
+          const vChevCount = q === 'medium' ? 2 : 3;
+          for (let c = 1; c <= vChevCount; c++) {
+            const cy = tMinY + (vChevSpan * c) / (vChevCount + 1);
+            const leftTipX = wi + inset + Math.min(bandDelta, 12 + chevShift);
+            const rightTipX = w - wi - inset - Math.min(bandDelta, 12 + chevShift);
+            g.lineBetween(leftTipX - chevDepth, cy - chevHalf, leftTipX, cy);
+            g.lineBetween(leftTipX - chevDepth, cy + chevHalf, leftTipX, cy);
+            g.lineBetween(rightTipX + chevDepth, cy - chevHalf, rightTipX, cy);
+            g.lineBetween(rightTipX + chevDepth, cy + chevHalf, rightTipX, cy);
+          }
         }
       }
     }
@@ -9994,7 +10003,8 @@ export class ArenaRenderer {
     const h = this.arena.height;
     const innerW = w - wi * 2;
     const innerH = h - wi * 2;
-    const inset = clamp(st.recedingInset, 0, Math.min(innerW, innerH) * 0.45);
+    const maxInset = Math.max(0, Math.min(innerW, innerH) * 0.5);
+    const inset = clamp(st.recedingInset, 0, maxInset);
     if (inset <= 0.5) return;
 
     const midH = Math.max(0, innerH - inset * 2);
@@ -10017,32 +10027,27 @@ export class ArenaRenderer {
     const safeMaxY = h - wi - inset;
     const safeW = Math.max(0, safeMaxX - safeMinX);
     const safeH = Math.max(0, safeMaxY - safeMinY);
+    if (safeW <= 0.5 || safeH <= 0.5) return;
     const crestAlpha = clamp(st.tideCrestAlpha, 0, 1);
     const dawnGlowBand = Math.min(26, 12 + crestAlpha * 16);
+    const hGlowBand = Math.min(dawnGlowBand, safeH * 0.5);
+    const vGlowBand = Math.min(dawnGlowBand, safeW * 0.5);
 
     g.fillStyle(PALETTE.lanternWarm, 0.24 * crestAlpha);
-    g.fillRect(safeMinX, safeMinY, safeW, dawnGlowBand);
-    g.fillRect(safeMinX, Math.max(safeMinY, safeMaxY - dawnGlowBand), safeW, dawnGlowBand);
-    const innerGlowH = Math.max(0, safeH - dawnGlowBand * 2);
+    g.fillRect(safeMinX, safeMinY, safeW, hGlowBand);
+    g.fillRect(safeMinX, safeMaxY - hGlowBand, safeW, hGlowBand);
+    const innerGlowH = Math.max(0, safeH - hGlowBand * 2);
     if (innerGlowH > 0) {
-      g.fillRect(safeMinX, safeMinY + dawnGlowBand, dawnGlowBand, innerGlowH);
-      g.fillRect(
-        Math.max(safeMinX, safeMaxX - dawnGlowBand),
-        safeMinY + dawnGlowBand,
-        dawnGlowBand,
-        innerGlowH,
-      );
+      g.fillRect(safeMinX, safeMinY + hGlowBand, vGlowBand, innerGlowH);
+      g.fillRect(safeMaxX - vGlowBand, safeMinY + hGlowBand, vGlowBand, innerGlowH);
     }
 
     g.lineStyle(4.2, PALETTE.lanternWarm, 0.94 * crestAlpha);
     g.strokeRect(safeMinX, safeMinY, safeW, safeH);
-    g.lineStyle(2.0, 0xfff3d6, 0.96 * crestAlpha);
-    g.strokeRect(
-      safeMinX + 3,
-      safeMinY + 3,
-      Math.max(0, safeW - 6),
-      Math.max(0, safeH - 6),
-    );
+    if (safeW > 6 && safeH > 6) {
+      g.lineStyle(2.0, 0xfff3d6, 0.96 * crestAlpha);
+      g.strokeRect(safeMinX + 3, safeMinY + 3, safeW - 6, safeH - 6);
+    }
 
     // 3. Outward-pushing dawn wave crests along all 4 retreating shorelines (zero earcut)
     const q = this.graphicsQuality;

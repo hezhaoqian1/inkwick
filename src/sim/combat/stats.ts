@@ -18,7 +18,8 @@ export const DASH_SPEED = 680;
 
 export const HURT_INVULN_SEC = 0.4;
 export const HURT_FLASH_SEC = 0.32;
-export const DODGE_CAP = 0.65;
+/** Aligned with PLAYER_STAT_BOUNDS.maxDodge (0.60) per BALANCE.md §4.1 */
+export const DODGE_CAP = 0.60;
 
 /** Effective drawSpeed hard ceiling per BALANCE.md §9.2 */
 export const MAX_EFFECTIVE_DRAW_SPEED = 2.0;

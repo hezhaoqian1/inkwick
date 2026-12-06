@@ -354,7 +354,7 @@ const LANTERN_RING_WAVE2_DELAY_SEC = 0.34;
 export const INK_SEA_LORD_ID = 'ink_sea_lord' as const;
 export const INK_SEA_LORD_NAME_ZH = '墨海之主';
 export const INK_SEA_LORD_NIGHT = 20;
-export const INK_SEA_LORD_MAX_HP = 900_000;
+export const INK_SEA_LORD_MAX_HP = 600_000;
 export const INK_SEA_LORD_MAX_PHASES = 3;
 export const INK_SEA_LORD_PHASE2_HP_FRAC = 2 / 3;
 export const INK_SEA_LORD_PHASE3_HP_FRAC = 1 / 3;
@@ -378,6 +378,10 @@ export const INK_SEA_LORD_INSET_P1 = 90;
 export const INK_SEA_LORD_INSET_P2 = 185;
 export const INK_SEA_LORD_INSET_P3 = 270;
 export const INK_SEA_LORD_EROSION_INTERVAL_SEC = 0.65;
+export const INK_SEA_OVERTIME_COLLAPSE_SPEED_PX_SEC = 34;
+export const INK_SEA_OVERTIME_EROSION_INTERVAL_SEC = 0.5;
+export const INK_SEA_OVERTIME_BASE_HP_FRAC = 0.1;
+export const INK_SEA_OVERTIME_RAMP_HP_FRAC_PER_SEC = 0.015;
 export const INK_SEA_LORD_EXPOSE_DURATION_SEC = 1.0;
 export const INK_SEA_LORD_EXPOSE_DAMAGE_MULT = 1.2;
 export const INK_SEA_LORD_TRANSITION_RESCUE_SPEED = 110;
@@ -970,6 +974,7 @@ export class CombatSim {
   private inkSeaInset = 0;
   private inkSeaTargetInset = 0;
   private inkSeaTickAccum = 0;
+  private inkSeaOvertimeSec = 0;
   private inkSeaEdgeToggle = 0;
   private inkCrossTargetX = 0;
   private inkCrossTargetY = 0;
@@ -3079,6 +3084,9 @@ export class CombatSim {
           h = fnvMixInt32(h, Math.round(this.inkSeaInset * 100));
           h = fnvMixInt32(h, Math.round(this.inkSeaTargetInset * 100));
           h = fnvMixInt32(h, Math.round(this.inkSeaTickAccum * 1000));
+          if (this.inkSeaOvertimeSec > 0) {
+            h = fnvMixInt32(h, Math.round(this.inkSeaOvertimeSec * 1000));
+          }
           h = fnvMixInt32(h, this.inkSeaEdgeToggle);
           h = fnvMixInt32(h, Math.round(this.inkCrossTargetX * 100));
           h = fnvMixInt32(h, Math.round(this.inkCrossTargetY * 100));
@@ -8375,7 +8383,10 @@ export class CombatSim {
           rt.aimLines.length = 0;
           this.clearInkSeaAttackTransientState();
           this.clearHostileEnemyProjectiles();
-          this.inkSeaTargetInset = this.clampInkSeaTargetInset(INK_SEA_LORD_INSET_P2);
+          this.inkSeaTargetInset = Math.max(
+            this.inkSeaTargetInset,
+            this.clampInkSeaTargetInset(INK_SEA_LORD_INSET_P2),
+          );
         }
 
         return { appliedDamage: applied, triggeredPhase: 2 };
@@ -8411,7 +8422,10 @@ export class CombatSim {
           rt.aimLines.length = 0;
           this.clearInkSeaAttackTransientState();
           this.clearHostileEnemyProjectiles();
-          this.inkSeaTargetInset = this.clampInkSeaTargetInset(INK_SEA_LORD_INSET_P3);
+          this.inkSeaTargetInset = Math.max(
+            this.inkSeaTargetInset,
+            this.clampInkSeaTargetInset(INK_SEA_LORD_INSET_P3),
+          );
         }
 
         return { appliedDamage: applied, triggeredPhase: 3 };
@@ -9322,6 +9336,7 @@ export class CombatSim {
     this.inkSeaInset = 0;
     this.inkSeaTargetInset = 0;
     this.inkSeaTickAccum = 0;
+    this.inkSeaOvertimeSec = 0;
     this.inkSeaEdgeToggle = 0;
     this.inkCrossTargetX = this.arena.width * 0.5;
     this.inkCrossTargetY = this.arena.height * 0.5;
@@ -9485,10 +9500,14 @@ export class CombatSim {
 
   private advanceInkSeaInset(dt: number): void {
     const target = this.inkSeaTargetInset;
+    const advanceSpeed =
+      this.inkSeaOvertimeSec > 0
+        ? Math.min(INK_SEA_ADVANCE_SPEED_PX_SEC, INK_SEA_OVERTIME_COLLAPSE_SPEED_PX_SEC)
+        : INK_SEA_ADVANCE_SPEED_PX_SEC;
     if (this.inkSeaInset < target) {
       this.inkSeaInset = Math.min(
         target,
-        this.inkSeaInset + INK_SEA_ADVANCE_SPEED_PX_SEC * dt,
+        this.inkSeaInset + advanceSpeed * dt,
       );
     } else if (this.inkSeaInset > target) {
       this.inkSeaInset = Math.max(
@@ -9539,10 +9558,45 @@ export class CombatSim {
     }
 
     this.inkSeaTickAccum += dt;
-    if (this.inkSeaTickAccum + TIMER_EPS >= INK_SEA_LORD_EROSION_INTERVAL_SEC) {
-      this.inkSeaTickAccum -= INK_SEA_LORD_EROSION_INTERVAL_SEC;
+    const isOvertime = this.inkSeaOvertimeSec > 0;
+    const tickInterval = isOvertime
+      ? INK_SEA_OVERTIME_EROSION_INTERVAL_SEC
+      : INK_SEA_LORD_EROSION_INTERVAL_SEC;
+    if (this.inkSeaTickAccum + TIMER_EPS >= tickInterval) {
+      this.inkSeaTickAccum -= tickInterval;
       if (this.inkSeaTickAccum <= TIMER_EPS) {
         this.inkSeaTickAccum = 0;
+      }
+      if (isOvertime) {
+        if (this.phase !== 'combat') return false;
+        // Sudden-death overtime ink-sea collapse: bypasses armor/dodge/regen stalling once player is swallowed,
+        // while keeping the shrinking center sanctuary 100% safe for clutch boss finishes.
+        const baseScaled = this.scaleBossDamage(INK_SEA_EROSION_DMG_P3);
+        const pctDmg = Math.ceil(
+          p.maxHp *
+            (INK_SEA_OVERTIME_BASE_HP_FRAC +
+              this.inkSeaOvertimeSec * INK_SEA_OVERTIME_RAMP_HP_FRAC_PER_SEC),
+        );
+        const collapseAmt = Math.max(1, baseScaled, pctDmg);
+        p.hp = Math.max(0, p.hp - collapseAmt);
+        p.hurtTimer = HURT_FLASH_SEC;
+        this.events.emit({
+          type: 'player_damaged',
+          tick: this.tick,
+          amount: collapseAmt,
+          dodged: false,
+          hpAfter: p.hp,
+        });
+        if (p.hp <= 0) {
+          this.phase = 'defeat';
+          this.events.emit({
+            type: 'player_died',
+            tick: this.tick,
+            night: this.night,
+          });
+          return true;
+        }
+        return false;
       }
       const erosionDmg =
         phase >= 3
@@ -9627,7 +9681,7 @@ export class CombatSim {
       this.inkSealExposeBonusActive = false;
       this.inkSeaExposeDuration = INK_SEA_LORD_EXPOSE_DURATION_SEC;
 
-      this.advanceInkSeaInset(dt);
+      this.advanceInkSeaInset(this.inkSeaOvertimeSec > 0 ? realDt : dt);
 
       const outerMinX = this.arena.wallInset + p.radius;
       const outerMaxX = this.arena.width - this.arena.wallInset - p.radius;
@@ -9699,7 +9753,7 @@ export class CombatSim {
         this.inkSealSafeMode = undefined;
       }
     }
-    this.advanceInkSeaInset(dt);
+    this.advanceInkSeaInset(this.inkSeaOvertimeSec > 0 ? realDt : dt);
     if (this.updateInkSeaBoundaryInteraction(phase, realDt)) {
       return { moveVx: 0, moveVy: 0, playerDied: true };
     }
@@ -10525,6 +10579,18 @@ export class CombatSim {
     }
   }
 
+  private hasAliveInkSeaLord(): boolean {
+    const bossId = this.bossRuntime.enemyId;
+    if (bossId < 0) return false;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.id === bossId && e.isBoss && e.kind === INK_SEA_LORD_ID && e.hp > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private updateNightTimer(dt: number): void {
     if (this.bossKillClearTimer > 0) {
       this.bossKillClearTimer = tickDownTimer(this.bossKillClearTimer, dt);
@@ -10538,6 +10604,26 @@ export class CombatSim {
 
     this.nightTimeRemaining = tickDownTimer(this.nightTimeRemaining, dt);
     if (this.nightTimeRemaining > 0) return;
+    // Preserve full 1.5s Ink Sea Lord loot-vacuum & receding-tide climax on overtime clutch kills
+    if (this.night >= MAX_NIGHTS && this.bossKillClearTimer > 0) return;
+
+    // Night 20 mandatory final-boss kill ([BAL-03]): never grant a free timeout victory
+    // while Ink Sea Lord is still alive. Enter sudden-death ink-sea collapse overtime instead.
+    if (
+      this.night >= MAX_NIGHTS &&
+      this.bossKillClearTimer <= 0 &&
+      this.hasAliveInkSeaLord()
+    ) {
+      this.inkSeaOvertimeSec += dt;
+      const collapseInset =
+        Math.min(this.arena.width, this.arena.height) * 0.5 -
+        this.arena.wallInset +
+        40;
+      if (this.inkSeaTargetInset < collapseInset) {
+        this.inkSeaTargetInset = collapseInset;
+      }
+      return;
+    }
 
     if (this.bossKillClearTimer > 0) {
       this.bossKillClearTimer = 0;
