@@ -1824,12 +1824,52 @@ const INKWICK_UI_CSS = `
   align-items: center;
   padding: 2px 8px;
   border-radius: 4px;
-  background: #33261F;
-  border: 1px solid #7E5B45;
-  color: #FBE4C8;
+  background: #382711;
+  border: 1px solid #D6A249;
+  box-shadow: 0 1px 3px rgba(155, 106, 33, 0.22);
+  color: #FCE9C0;
   font-size: 11px;
   font-weight: 800;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+.iw-hand-outs-pill,
+.iw-hand-preserve-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(46, 138, 132, 0.14);
+  border: 1px solid #2E8A84;
+  color: #165954;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.iw-hand-cycle-btn {
+  cursor: pointer;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1.5px solid ${UI_THEME.inkBlack};
+  background: linear-gradient(180deg, #F6CE82, #DFA243);
+  color: ${UI_THEME.inkBlack};
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: filter 120ms ease, transform 120ms ease;
+}
+.iw-hand-cycle-btn:hover {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
 }
 .iw-preview-ribbon.is-tutorial-coach {
   background: #FBF4E2;
@@ -2452,7 +2492,7 @@ const INKWICK_UI_CSS = `
   cursor: pointer;
   border: 1.5px solid ${UI_THEME.inkBlack};
   border-radius: 7px;
-  padding: 8px 10px;
+  padding: 8px 7px;
   background: linear-gradient(180deg, #F8E0A8 0%, ${UI_THEME.lanternWarm} 100%);
   color: ${UI_THEME.inkBlack};
   font-family: inherit;
@@ -2513,6 +2553,8 @@ const INKWICK_UI_CSS = `
 .iw-cast-btn-sub {
   font-size: 9.5px;
   font-weight: 700;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
   color: #4F3710;
   white-space: nowrap;
   overflow: hidden;

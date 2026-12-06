@@ -2996,4 +2996,211 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       baseText: '30×3×1.1 → 99',
     });
   });
+
+  it('RunResultUI DOM renders 5-misc temporary level badge (Lv.X+1 + tooltip) and Crimson Moon anomaly header cleanly', () => {
+    class ManualDomEl {
+      id = '';
+      tagName: string;
+      private _className = '';
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      dataset: Record<string, string> = {};
+      children: ManualDomEl[] = [];
+      parent: ManualDomEl | null = null;
+      ownerDocument: ManualDomDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const next = force ?? !set.has(c);
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+      constructor(doc: ManualDomDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      appendChild(child: ManualDomEl): ManualDomEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: ManualDomEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: ManualDomEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(): void {
+        // noop
+      }
+      removeEventListener(): void {
+        // noop
+      }
+      findAll(pred: (el: ManualDomEl) => boolean): ManualDomEl[] {
+        const out: ManualDomEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+
+    class ManualDomDoc {
+      defaultView = null;
+      head: ManualDomEl;
+      private byId = new Map<string, ManualDomEl>();
+      constructor() {
+        this.head = new ManualDomEl(this, 'head');
+      }
+      getElementById(id: string): ManualDomEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): ManualDomEl {
+        const el = new ManualDomEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const fiveMiscWicks = [
+      { id: 'wick_double_echo', sect: 'misc' as const, stacks: 0 },
+      { id: 'wick_miser_lamp', sect: 'misc' as const, stacks: 0 },
+      { id: 'wick_gleaner', sect: 'misc' as const, stacks: 0 },
+      { id: 'wick_reverse_paper', sect: 'misc' as const, stacks: 0 },
+      { id: 'wick_all_in_ink', sect: 'misc' as const, stacks: 0 },
+    ];
+
+    const baseSummary: RunResultSummary = {
+      victory: true,
+      reachedNight: 20,
+      walkerId: 'frost_wanderer',
+      lampRank: 4,
+      seed: 'RESULT-MANUAL-DOM',
+      durationSeconds: 1180,
+      totalCasts: 115,
+      cardsDrawn: 170,
+      cardsBurnedOut: 9,
+      highestSingleScore: 142_000,
+      totalKills: 1520,
+      wicks: [
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_crimson_lotus', sect: 'ember', stacks: 6 },
+      ],
+      weapons: [{ id: 'brush_edge', tier: 3, cooldownRemaining: 0 }],
+      manualLevels: { pair: 2 },
+      newUnlocks: [],
+    };
+
+    const doc = new ManualDomDoc();
+    const root = new ManualDomEl(doc, 'div');
+    const ui = new RunResultUI();
+    ui.mount(root as unknown as HTMLElement);
+    try {
+      // 1. 标准局（tempLevelBonus === 0、无异象）：展示「对子 Lv.2」（绝无 +0）与「基础 30×3×1.1 → 99」，不显示赤月焚纸副标题
+      ui.update(baseSummary);
+      const stdRows = root.findAll((e) => e.classList.contains('iw-drawer-row'));
+      expect(stdRows).toHaveLength(1);
+      expect(stdRows[0]!.children[0]!.textContent).toBe('对子 Lv.2');
+      expect(stdRows[0]!.children[0]!.textContent).not.toContain('+0');
+      expect(stdRows[0]!.children[1]!.textContent).toBe('基础 30×3×1.1 → 99');
+      expect(stdRows[0]!.title).toBe('');
+      expect(root.allText()).not.toContain('赤月焚纸');
+
+      // 2. 5 杂「墨海通玄」局（tempLevelBonus === 1）：展示「对子 Lv.2+1」，tooltip 含「墨海通玄」与「生效 Lv.3」
+      ui.update({
+        ...baseSummary,
+        wicks: fiveMiscWicks,
+        allHandBaseMultBonus: 0,
+      });
+      const miscRows = root.findAll((e) => e.classList.contains('iw-drawer-row'));
+      expect(miscRows).toHaveLength(1);
+      expect(miscRows[0]!.children[0]!.textContent).toBe('对子 Lv.2+1');
+      expect(miscRows[0]!.children[1]!.textContent).toBe('基础 44×4×1.1 → 194');
+      expect(miscRows[0]!.title).toContain('墨海通玄');
+      expect(miscRows[0]!.title).toContain('生效 Lv.3');
+      expect(miscRows[0]!.title).not.toContain('赤月焚纸');
+      expect(root.allText()).not.toContain('赤月焚纸');
+
+      // 3. 每日异象「赤月焚纸」（allHandBaseMultBonus: 1）：渲染副标题标注并同步展示「基础 30×4×1.1 → 132」
+      ui.update({
+        ...baseSummary,
+        allHandBaseMultBonus: 1,
+      });
+      const anomalySubtitles = root.findAll((e) => e.classList.contains('iw-overview-subtitle'));
+      expect(anomalySubtitles.some((el) => el.textContent.includes('赤月焚纸：全+1倍'))).toBe(true);
+      const anomalyRows = root.findAll((e) => e.classList.contains('iw-drawer-row'));
+      expect(anomalyRows).toHaveLength(1);
+      expect(anomalyRows[0]!.children[0]!.textContent).toBe('对子 Lv.2');
+      expect(anomalyRows[0]!.children[1]!.textContent).toBe('基础 30×4×1.1 → 132');
+      expect(anomalyRows[0]!.title).toContain('赤月焚纸');
+
+      // 4. 5 杂「墨海通玄」+「赤月焚纸」叠加：对子 Lv.2+1 + 基础 44×5×1.1 → 242 + 双说明 tooltip
+      ui.update({
+        ...baseSummary,
+        wicks: fiveMiscWicks,
+        allHandBaseMultBonus: 1,
+      });
+      const comboRows = root.findAll((e) => e.classList.contains('iw-drawer-row'));
+      expect(comboRows).toHaveLength(1);
+      expect(comboRows[0]!.children[0]!.textContent).toBe('对子 Lv.2+1');
+      expect(comboRows[0]!.children[1]!.textContent).toBe('基础 44×5×1.1 → 242');
+      expect(comboRows[0]!.title).toContain('墨海通玄');
+      expect(comboRows[0]!.title).toContain('生效 Lv.3');
+      expect(comboRows[0]!.title).toContain('赤月焚纸');
+      expect(root.allText()).toContain('（赤月焚纸：全+1倍）');
+
+      // 5. 边界防御：非法/小数 < 1 的 allHandBaseMultBonus 不泄漏「赤月焚纸」，5 杂全 Lv.1 给出临时 +1 级提示
+      ui.update({
+        ...baseSummary,
+        wicks: fiveMiscWicks,
+        manualLevels: { pair: 1 },
+        allHandBaseMultBonus: 0.5,
+      });
+      expect(root.allText()).not.toContain('赤月焚纸');
+      expect(root.allText()).toContain('所有诀谱均为 Lv.1（墨海通玄临时 +1 级）');
+    } finally {
+      ui.destroy();
+    }
+  });
 });

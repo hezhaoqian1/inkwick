@@ -627,14 +627,52 @@ export class RunResultUI {
       rightSnap.appendChild(ownedWrap);
     }
 
+    const anomalyMultBonus =
+      typeof summary.allHandBaseMultBonus === 'number' &&
+      Number.isFinite(summary.allHandBaseMultBonus)
+        ? Math.max(0, Math.floor(summary.allHandBaseMultBonus))
+        : 0;
+    const hasMiscTempBonus = metrics.sectResonances.some(
+      (r) => r.sectId === 'misc' && r.count >= 5,
+    );
+    if (anomalyMultBonus > 0) {
+      rightSnap.appendChild(
+        createEl(
+          doc,
+          'div',
+          'iw-overview-subtitle',
+          `已升级诀谱（赤月焚纸：全+${anomalyMultBonus}倍）`,
+        ),
+      );
+    }
+
     const manualList = createEl(doc, 'div', 'iw-drawer-list');
     if (metrics.upgradedManuals.length === 0) {
-      manualList.appendChild(createEl(doc, 'div', 'iw-drawer-row-muted', '所有诀谱均为 Lv.1'));
+      manualList.appendChild(
+        createEl(
+          doc,
+          'div',
+          'iw-drawer-row-muted',
+          hasMiscTempBonus ? '所有诀谱均为 Lv.1（墨海通玄临时 +1 级）' : '所有诀谱均为 Lv.1',
+        ),
+      );
     } else {
       for (const m of metrics.upgradedManuals) {
         const row = createEl(doc, 'div', 'iw-drawer-row');
+        const levelText =
+          m.tempLevelBonus > 0
+            ? `${m.name} Lv.${m.level}+${m.tempLevelBonus}`
+            : `${m.name} Lv.${m.level}`;
+        if (m.tempLevelBonus > 0) {
+          row.title =
+            anomalyMultBonus > 0
+              ? `含「5杂 · 墨海通玄」临时 +${m.tempLevelBonus} 级（生效 Lv.${m.effectiveLevel}）与「赤月焚纸」全牌型基础倍率 +${anomalyMultBonus}`
+              : `含「5杂 · 墨海通玄」临时 +${m.tempLevelBonus} 级（生效 Lv.${m.effectiveLevel}）`;
+        } else if (anomalyMultBonus > 0) {
+          row.title = `含「赤月焚纸」全牌型基础倍率 +${anomalyMultBonus}`;
+        }
         row.append(
-          createEl(doc, 'span', undefined, `${m.name} Lv.${m.level}`),
+          createEl(doc, 'span', undefined, levelText),
           createEl(doc, 'span', 'iw-drawer-row-muted', `基础 ${m.baseText}`),
         );
         manualList.appendChild(row);

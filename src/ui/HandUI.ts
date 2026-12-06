@@ -106,14 +106,27 @@ function summarizeDeckElements(deckCards?: readonly Card[]): string {
   let f = 0;
   let t = 0;
   let s = 0;
+  let accSum = 0;
+  let accXor = 0;
   for (let i = 0; i < deckCards.length; i++) {
-    const el = deckCards[i]!.element;
+    const card = deckCards[i]!;
+    const el = card.element;
     if (el === 'ember') e++;
     else if (el === 'frost') f++;
     else if (el === 'thunder') t++;
     else s++;
+    let h = 2166136261;
+    h = Math.imul(h ^ card.rank, 16777619);
+    h = Math.imul(h ^ el.charCodeAt(0), 16777619);
+    const id = card.id;
+    for (let j = 0; j < id.length; j++) {
+      h = Math.imul(h ^ id.charCodeAt(j), 16777619);
+    }
+    const u = h >>> 0;
+    accSum = (accSum + u) >>> 0;
+    accXor = (accXor ^ u) >>> 0;
   }
-  return `${e}/${f}/${t}/${s}`;
+  return `${deckCards.length}:${e}/${f}/${t}/${s}:${accSum.toString(36)}:${accXor.toString(36)}`;
 }
 
 function formatCardHotkeyLabel(displayIndex: number): string {
@@ -516,7 +529,7 @@ export class HandUI {
             : null;
         this.lastBuildNearReady =
           !tutorial && wicks.length > 0 && this.lastBuildReady === null
-            ? computeBuildNearReadyCue(state.hand, wicks, wickCatalog)
+            ? computeBuildNearReadyCue(state.hand, wicks, wickCatalog, undefined, state.deckCards)
             : null;
       } else {
         this.lastBuildReady = null;
@@ -710,7 +723,12 @@ export class HandUI {
               : `乱按衰减！可凑「${hint.handName}」`;
           }
         } else if (this.lastPreview.buildSynergyLabels.length > 0) {
-          nextSub = `✦ 契合构筑 ≈ ${this.lastPreview.estimatedScore}`;
+          const extra = this.lastPreview.extraCasts > 0 ? this.lastPreview.extraCasts : 0;
+          const eff = this.lastPreview.estimatedScore * (1 + extra);
+          nextSub =
+            extra > 0
+              ? `✦ 契合 ≈ ${eff} · 连放×${1 + extra}`
+              : `✦ 契合构筑 ≈ ${this.lastPreview.estimatedScore}`;
         } else if (
           this.lastPreview.handType === 'high_card' &&
           selectedIndices.length === 1 &&
@@ -718,7 +736,12 @@ export class HandUI {
         ) {
           nextSub = '可多选杂牌顺手换牌';
         } else {
-          nextSub = `≈ ${this.lastPreview.estimatedScore} · 右键快施`;
+          const extra = this.lastPreview.extraCasts > 0 ? this.lastPreview.extraCasts : 0;
+          const eff = this.lastPreview.estimatedScore * (1 + extra);
+          nextSub =
+            extra > 0
+              ? `≈ ${eff} · 连放×${1 + extra}`
+              : `≈ ${this.lastPreview.estimatedScore} · 右键快施`;
         }
       } else if (this.emptyCastHintActive) {
         if (state.hand.length === 0) {
@@ -866,6 +889,34 @@ export class HandUI {
             `${buildNearReady.missingSummary} · ${buildNearReady.cycleHint}`,
           ),
         );
+        if (buildNearReady.deckOutCount !== undefined && buildNearReady.deckOutCount > 0) {
+          const outsPill = createEl(
+            doc,
+            'span',
+            'iw-hand-outs-pill',
+            `库余 ${buildNearReady.deckOutCount} 张可听`,
+          );
+          outsPill.title = '牌库余张（已扣除当前手牌）中可一步补齐该听牌的余张数';
+          this.previewEl.appendChild(outsPill);
+        }
+        if (buildNearReady.cycleCardIds.length > 0) {
+          const cycleBtn = createEl(
+            doc,
+            'button',
+            'iw-hand-cycle-btn',
+            `保核过牌（${buildNearReady.cycleCardIds.length}杂）`,
+          );
+          cycleBtn.type = 'button';
+          cycleBtn.dataset.action = 'select-cycle-cards';
+          cycleBtn.title = '一键选中非核心安全杂牌过牌，保留全部「留」标核心牌（仅选牌，不自动施放）';
+          const cycleIds = buildNearReady.cycleCardIds;
+          cycleBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            cycleBtn.blur?.();
+            this.selectCardIds(cycleIds);
+          });
+          this.previewEl.appendChild(cycleBtn);
+        }
         return;
       }
       if (burnoutCueMode !== 'none') {
@@ -1062,14 +1113,48 @@ export class HandUI {
         this.previewEl.appendChild(swapBtn);
       }
     } else if (!(tutorial && !tutorial.completed) && preview.breaksNearReadyDraw) {
+      const outsSuffix =
+        preview.nearReadyDeckOutCount !== undefined && preview.nearReadyDeckOutCount > 0
+          ? `（库余 ${preview.nearReadyDeckOutCount} 张）`
+          : '';
       const breakPill = createEl(
         doc,
         'span',
         'iw-preview-break-pill',
-        `⚠ 拆散【${preview.breaksNearReadyDraw}】听牌`,
+        `⚠ 拆散「${preview.breaksNearReadyDraw}」听牌${outsSuffix}`,
       );
-      breakPill.title = '当前选牌包含构筑听牌核心牌，乱按会拆散大牌；建议留核心牌、甩其他杂牌换牌';
+      breakPill.title = '当前选牌包含构筑听牌核心牌，打出将拆散大牌；建议改选非核心杂牌过牌';
       this.previewEl.appendChild(breakPill);
+      if (preview.nearReadyCycleCardIds && preview.nearReadyCycleCardIds.length > 0) {
+        const cycleBtn = createEl(doc, 'button', 'iw-hand-cycle-btn', '改选过牌杂牌');
+        cycleBtn.type = 'button';
+        cycleBtn.dataset.action = 'select-cycle-cards';
+        cycleBtn.title = '一键改选安全非核心杂牌过牌，保住「留」标核心听牌（仅换选，不自动施放）';
+        const cycleIds = preview.nearReadyCycleCardIds;
+        cycleBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          cycleBtn.blur?.();
+          this.selectCardIds(cycleIds);
+        });
+        this.previewEl.appendChild(cycleBtn);
+      }
+    } else if (
+      !(tutorial && !tutorial.completed) &&
+      !preview.breaksNearReadyDraw &&
+      preview.nearReadyHoldCardIds &&
+      preview.nearReadyHoldCardIds.length > 0
+    ) {
+      const preservePill = createEl(
+        doc,
+        'span',
+        'iw-hand-preserve-pill',
+        `✓ 保核过牌 · 留${preview.nearReadyHoldCardIds.length}核等摸`,
+      );
+      preservePill.title =
+        preview.nearReadyDeckOutCount !== undefined && preview.nearReadyDeckOutCount > 0
+          ? `本次出牌未拆任何听牌核心，牌库余 ${preview.nearReadyDeckOutCount} 张可一步成型`
+          : '本次出牌未拆任何听牌核心，可安心甩杂牌过牌等摸';
+      this.previewEl.appendChild(preservePill);
     }
 
     if (preview.extraCasts > 0) {

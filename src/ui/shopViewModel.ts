@@ -39,6 +39,14 @@ import type {
   WickRarity,
   WickScoringRule,
 } from '../sim/cards/types';
+import {
+  INK_SEA_LORD_CONTACT_DAMAGE,
+  INK_SEA_LORD_MAX_HP,
+  MAX_EFFECTIVE_DRAW_SPEED,
+  PAPER_JUDGE_MAX_HP,
+  THOUSAND_LANTERNS_MAX_HP,
+  WEAPON_DEFS,
+} from '../sim/combat';
 import { clampLampTier, getCumulativeLampTierModifiers } from '../sim/meta/lampTiers';
 import { SeededRng } from '../sim/core/rng';
 import {
@@ -5937,8 +5945,9 @@ const BOSS_EVE_SPECS: Readonly<Record<number, BossEveSpec>> = {
   7: {
     night: 7,
     name: '纸面判官',
-    baseHp: 13_500,
-    baseHitDamage: 28,
+    baseHp: PAPER_JUDGE_MAX_HP,
+    // 对齐 src/sim/combat/bosses.ts:149 VERDICT_DAMAGE_P2 = 32（首领最高单击伤害）
+    baseHitDamage: 32,
     baseWindowSec: 50,
     expectedMinWicks: 2,
     requiresMulMult: false,
@@ -5946,8 +5955,9 @@ const BOSS_EVE_SPECS: Readonly<Record<number, BossEveSpec>> = {
   14: {
     night: 14,
     name: '千灯阁',
-    baseHp: 80_000,
-    baseHitDamage: 38,
+    baseHp: THOUSAND_LANTERNS_MAX_HP,
+    // 对齐 src/sim/combat/combatSim.ts:345 LANTERN_CINDER_DMG_P2 = 32（首领最高单击伤害）
+    baseHitDamage: 32,
     baseWindowSec: 50,
     expectedMinWicks: 3,
     requiresMulMult: true,
@@ -5955,25 +5965,31 @@ const BOSS_EVE_SPECS: Readonly<Record<number, BossEveSpec>> = {
   20: {
     night: 20,
     name: '墨海之主',
-    baseHp: 900_000,
-    baseHitDamage: 52,
+    baseHp: INK_SEA_LORD_MAX_HP,
+    // 对齐 src/sim/combat/combatSim.ts:363/416 INK_SEA_LORD_CONTACT_DAMAGE = INK_SURGE_DMG_P3 = 34
+    baseHitDamage: INK_SEA_LORD_CONTACT_DAMAGE,
     baseWindowSec: 52,
     expectedMinWicks: 4,
     requiresMulMult: true,
   },
 };
 
-/** 对齐 CombatSim 真实法术折算系数、暴击/超暴击、摸牌上限、阵图引爆与 Boss 单发 35% 硬上限 */
+/** 对齐 CombatSim 真实法术折算系数、暴击/超暴击、摸牌上限、阵图引爆、5 雷自弹回、香炉烟阵跳数与 Boss 单发 35% 硬上限 */
 const BOSS_ESTIMATE_SPELL_DAMAGE_SCALE = 0.55;
 const BOSS_ESTIMATE_SINGLE_HIT_CAP_FRAC = 0.35;
 const BOSS_ESTIMATE_BASE_DRAW_INTERVAL_SEC = 2.2;
-const BOSS_ESTIMATE_MAX_DRAW_SPEED = 2.0;
+const BOSS_ESTIMATE_MAX_DRAW_SPEED = MAX_EFFECTIVE_DRAW_SPEED;
 const BOSS_ESTIMATE_SPELL_CRIT_MULT = 1.75;
 const BOSS_ESTIMATE_OVERCRIT_RATIO = 1.5;
 const BOSS_ESTIMATE_OVERCRIT_MAX_OVERFLOW = 1.0;
 const BOSS_ESTIMATE_FORMATION_DETONATE_2NODE = 0.45;
 const BOSS_ESTIMATE_FORMATION_DETONATE_3NODE = 0.72;
 const BOSS_ESTIMATE_FORMATION_DETONATE_CAP = 2.0;
+const BOSS_ESTIMATE_THUNDER_BASE_HOPS = 3;
+const BOSS_ESTIMATE_THUNDER_BOUNCE_DECAY = 0.78;
+const BOSS_ESTIMATE_EMBER_THUNDER_SOLO_SCALE = 0.9;
+// 对齐 combatSim.ts: INCENSE_DURATION_SEC = 4.0, INCENSE_TICK_INTERVAL_SEC = 0.4（首帧即刻出伤共 11 跳）
+const BOSS_ESTIMATE_INCENSE_TICKS_PER_CAST = 11;
 const BOSS_ESTIMATE_SAMPLE_COUNT = 16;
 
 function clampFinite(value: number | undefined, fallback: number, min: number, max: number): number {
@@ -6393,14 +6409,41 @@ function evaluateDeterministicSampledSpellMetrics(
         BOSS_ESTIMATE_SPELL_CRIT_MULT + overcritOverflow * BOSS_ESTIMATE_OVERCRIT_RATIO;
       const castCritMult = 1 + effectiveCritChance * (spellCritMult - 1);
       const triggers = 1 + Math.max(0, breakdown.retriggerCount);
-      const singleTriggerSpellDmg =
-        breakdown.finalScore *
-        BOSS_ESTIMATE_SPELL_DAMAGE_SCALE *
-        metaMult *
-        damagePct *
-        castCritMult;
-      // 对齐 formation.ts / CombatSim：阵图师单次施法仅引爆一次（2 桩 0.45 / 3 桩 0.72 + 加法增益，硬封顶 2.0，不随 retrigger 复乘）
-      let formationDetonateMult = 0;
+      const spellBaseDmg =
+        breakdown.finalScore * BOSS_ESTIMATE_SPELL_DAMAGE_SCALE * metaMult * damagePct;
+      // 对齐 CombatSim：雷火劫主链单体 0.9×（溅射跳过主目标），5 雷基石单体首领折返自弹回（0.78^h × 递加筹码）
+      const isThunderChainSpell =
+        evalRes.fusionType === 'ember_thunder' ||
+        evalRes.fusionType === 'frost_thunder' ||
+        evalRes.fusionType === 'thunder_shadow' ||
+        (evalRes.fusionType === null && evalRes.primaryElement === 'thunder');
+      let singleTargetSpellScale =
+        evalRes.fusionType === 'ember_thunder' ? BOSS_ESTIMATE_EMBER_THUNDER_SOLO_SCALE : 1;
+      if (isThunderChainSpell && breakdown.spellModifiers.thunderBounceKeystone) {
+        const walkerThunderBonus = WALKERS_BY_ID[player.walkerId]?.thunderChainBonus ?? 0;
+        const maxHops = Math.max(
+          1,
+          Math.floor(
+            BOSS_ESTIMATE_THUNDER_BASE_HOPS +
+              (breakdown.spellModifiers.chainBonus ?? 0) +
+              walkerThunderBonus,
+          ),
+        );
+        const chipsPerChain = Math.max(0, breakdown.spellModifiers.chipsPerChain ?? 0);
+        const finalChipsDenom = Math.max(1, breakdown.finalChips);
+        let bounceTotalMult = 0;
+        let bounceDecay = 1;
+        for (let hop = 0; hop < maxHops; hop++) {
+          if (hop > 0) bounceDecay *= BOSS_ESTIMATE_THUNDER_BOUNCE_DECAY;
+          const chainScale = chipsPerChain > 0 ? 1 + (hop * chipsPerChain) / finalChipsDenom : 1;
+          bounceTotalMult += chainScale * bounceDecay;
+        }
+        singleTargetSpellScale *= bounceTotalMult;
+      }
+      const singleTriggerSpellDmg = spellBaseDmg * singleTargetSpellScale * castCritMult;
+      // 对齐 formation.ts / CombatSim：阵图师单次施法仅引爆一次（2 桩 0.45 / 3 桩 0.72 + 加法增益，硬封顶 2.0，
+      // 不随 retrigger/雷链折返复乘，且仅吃角色暴击+灯芯暴击与 5 影超暴击，不继承影系自带暴击）
+      let formationDetonateDmg = 0;
       if (
         player.walkerId === 'formation_master' &&
         evalRes.handType !== 'high_card' &&
@@ -6411,9 +6454,26 @@ function evaluateDeterministicSampledSpellMetrics(
             ? BOSS_ESTIMATE_FORMATION_DETONATE_3NODE
             : BOSS_ESTIMATE_FORMATION_DETONATE_2NODE;
         const bonusDet = Math.max(0, breakdown.spellModifiers.formationDetonateBonusMult ?? 0);
-        formationDetonateMult = Math.min(BOSS_ESTIMATE_FORMATION_DETONATE_CAP, baseDet + bonusDet);
+        const formationDetonateMult = Math.min(
+          BOSS_ESTIMATE_FORMATION_DETONATE_CAP,
+          baseDet + bonusDet,
+        );
+        const rawDetCritChance =
+          baseCritChance + (breakdown.spellModifiers.critChanceBonus ?? 0);
+        const effectiveDetCritChance = clampFinite(rawDetCritChance, baseCritChance, 0, 1);
+        const detOvercritOverflow =
+          breakdown.spellModifiers.shadowOvercritKeystone && rawDetCritChance > 1
+            ? Math.min(BOSS_ESTIMATE_OVERCRIT_MAX_OVERFLOW, Math.max(0, rawDetCritChance - 1))
+            : 0;
+        const detCritMult =
+          1 +
+          effectiveDetCritChance *
+            (BOSS_ESTIMATE_SPELL_CRIT_MULT +
+              detOvercritOverflow * BOSS_ESTIMATE_OVERCRIT_RATIO -
+              1);
+        formationDetonateDmg = spellBaseDmg * formationDetonateMult * detCritMult;
       }
-      const totalCastDmg = singleTriggerSpellDmg * (triggers + formationDetonateMult);
+      const totalCastDmg = singleTriggerSpellDmg * triggers + formationDetonateDmg;
       const effectiveDmg = Math.min(options.bossSingleCastCap, Math.max(0, totalCastDmg));
       if (effectiveDmg > bestDamage) {
         bestDamage = effectiveDmg;
@@ -6451,8 +6511,15 @@ function evaluateDeterministicSampledSpellMetrics(
 
   const avgCardsPlayed = Math.max(1.5, totalCardsPlayed / BOSS_ESTIMATE_SAMPLE_COUNT);
   const wickDrawIntervalMult = clampFinite(passiveMods.drawIntervalMult, 1, 0.4, 2.5);
-  const drawIntervalSec =
-    (BOSS_ESTIMATE_BASE_DRAW_INTERVAL_SEC * wickDrawIntervalMult) / drawSpeed;
+  // 严格对齐 cardEngine.ts:917-920 复合摸速硬上限 MAX_EFFECTIVE_DRAW_SPEED = 2.0
+  const effectiveDrawSpeed = Math.min(
+    BOSS_ESTIMATE_MAX_DRAW_SPEED,
+    drawSpeed / wickDrawIntervalMult,
+  );
+  const drawIntervalSec = Math.max(
+    0.25,
+    BOSS_ESTIMATE_BASE_DRAW_INTERVAL_SEC / effectiveDrawSpeed,
+  );
   const drawSupplyCasts =
     (sampleHandSize + options.effectiveWindowSec / drawIntervalSec) / avgCardsPlayed;
   const tempoCapCasts = options.effectiveWindowSec / 2.6;
@@ -6512,7 +6579,6 @@ export function estimateBossEveReadiness(
   const damagePct = clampFinite(player.stats.damagePct, 1, 0.25, 5);
   const attackSpeed = clampFinite(player.stats.attackSpeed, 1, 0.3, 4);
   const baseCritChance = clampFinite(player.stats.critChance, 0.05, 0, 1);
-  const weaponCritMult = 1 + baseCritChance * (BOSS_ESTIMATE_SPELL_CRIT_MULT - 1);
   const maxHp = Math.max(1, Math.round(clampFinite(player.stats.maxHp, 100, 1, 9999)));
   const armor = clampFinite(player.stats.armor, 0, -10, 200);
   const dodgeChance = clampFinite(player.stats.dodge, 0, 0, 0.65);
@@ -6534,23 +6600,28 @@ export function estimateBossEveReadiness(
     const wSpec = SHOP_WEAPON_SPECS_BY_ID[wp.id];
     if (!wSpec) continue;
     const tierScale = wSpec.tierDamageScale[wp.tier] ?? 1;
+    const weaponDef = WEAPON_DEFS[wp.id];
+    const perWeaponCritMult =
+      1 + baseCritChance * ((weaponDef?.critMult ?? BOSS_ESTIMATE_SPELL_CRIT_MULT) - 1);
     const multishotScale =
-      wp.id === 'talisman_dart' && wp.tier >= 4
-        ? 3
-        : wp.id === 'talisman_dart' && wp.tier >= 3
-          ? 2
-          : wp.id === 'paper_umbrella' && wp.tier >= 4
-            ? 2.1
-            : wp.id === 'paper_umbrella' && wp.tier >= 2
-              ? 1.5
-              : 1;
+      wp.id === 'incense_burner'
+        ? BOSS_ESTIMATE_INCENSE_TICKS_PER_CAST
+        : wp.id === 'talisman_dart' && wp.tier >= 4
+          ? 3
+          : wp.id === 'talisman_dart' && wp.tier >= 3
+            ? 2
+            : wp.id === 'paper_umbrella' && wp.tier >= 4
+              ? 2.1
+              : wp.id === 'paper_umbrella' && wp.tier >= 2
+                ? 1.5
+                : 1;
     const bossUptime =
       wSpec.roleKind === 'projectile' ? 0.72 : wSpec.roleKind === 'hazard' ? 0.62 : 0.45;
     const rawDps =
       ((wSpec.baseDamage * tierScale * multishotScale) / Math.max(0.15, wSpec.cooldownSec)) *
       attackSpeed *
       damagePct *
-      weaponCritMult *
+      perWeaponCritMult *
       bossUptime;
     if (Number.isFinite(rawDps) && rawDps > 0) {
       totalWeaponDps += rawDps;
