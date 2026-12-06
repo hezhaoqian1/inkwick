@@ -1011,10 +1011,14 @@ describe('Night 7 Paper Judge Audiovisual Polish (Commit A)', () => {
       },
     };
     renderer.render(verdictSnap, 1 / 60);
-    expect(internal.hazardGraphics.triangleTips).toHaveLength(6);
+    // Exclude zero-Earcut fillDiscFast inner-disc triangles (r <= telegraphRadius); verify the 6 outer radial warning arrowheads
+    const outerArrowTips = internal.hazardGraphics.triangleTips.filter(
+      (tip) => Math.hypot(tip.x - boss.x, tip.y - boss.y) > boss.telegraphRadius,
+    );
+    expect(outerArrowTips).toHaveLength(6);
     const expectedBase = boss.facingAngle + Math.PI / 6;
     for (let k = 0; k < 6; k++) {
-      const tip = internal.hazardGraphics.triangleTips[k];
+      const tip = outerArrowTips[k];
       const expectedAngle = expectedBase + (k / 6) * Math.PI * 2;
       const actualAngle = Math.atan2(tip.y - boss.y, tip.x - boss.x);
       const diff = Math.abs(Math.atan2(Math.sin(actualAngle - expectedAngle), Math.cos(actualAngle - expectedAngle)));

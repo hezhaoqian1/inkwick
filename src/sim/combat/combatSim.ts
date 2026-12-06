@@ -146,8 +146,9 @@ import {
   type WaveSpawnModifiers,
 } from './waves';
 import {
-  buildBossSnapshot,
+  buildBossSnapshotInto,
   createEmptyBossRuntime,
+  createEmptyBossSnapshotCache,
   createPaperJudgeEntity,
   PAPER_JUDGE_ID,
   PAPER_JUDGE_KNOCKBACK_RESIST,
@@ -158,6 +159,7 @@ import {
   resolveBossIncomingDamage,
   stepPaperJudgeBoss,
   type BossRuntimeState,
+  type MutableBossStateSnapshot,
 } from './bosses';
 
 const TWO_PI = Math.PI * 2;
@@ -982,6 +984,8 @@ export class CombatSim {
   private readonly inkSeaZonePool: MutableBossTelemetryZone[] = [];
   private readonly inkSeaZones: MutableBossTelemetryZone[] = [];
   private readonly inkSeaZoneTimers: number[] = [];
+  private readonly bossSnapshotCache: MutableBossStateSnapshot =
+    createEmptyBossSnapshotCache();
   private night1Lantern: MutableNight1Lantern | null = null;
   private readonly night1LanternSnapshotCache: MutableNight1Lantern & { litCount: number } = {
     index: 0,
@@ -2654,102 +2658,81 @@ export class CombatSim {
     const boss = this.findActiveBoss();
     if (!boss) return null;
     const isHighLamp = this.resolvedRunModifiers.bossHighLampVariant;
+    const out = this.bossSnapshotCache;
     if (boss.kind === INK_SEA_LORD_ID) {
+      out.enemyId = boss.id;
+      out.bossId = INK_SEA_LORD_ID;
+      out.nameZh = INK_SEA_LORD_NAME_ZH;
+      out.hp = boss.hp;
+      out.maxHp = boss.maxHp;
+      out.phase = boss.bossPhase ?? 1;
+      out.maxPhases = INK_SEA_LORD_MAX_PHASES;
+      out.phaseTransitionTimer = this.bossRuntime.phaseTransitionTimer;
+      out.attackKind = this.bossRuntime.attackKind;
+      out.attackTelegraphProgress = this.bossRuntime.attackTelegraphProgress;
+      out.aimLines = this.bossRuntime.aimLines;
+      out.pillars = undefined;
+      out.zones = this.inkSeaZones;
+      out.inkSeaInset = this.inkSeaInset;
+      out.inkSeaTargetInset = this.inkSeaTargetInset;
+      out.exposeTimer = this.bossRuntime.exposeTimer;
+      out.pillarSpinDir = undefined;
       if (!isHighLamp) {
-        return {
-          enemyId: boss.id,
-          bossId: INK_SEA_LORD_ID,
-          nameZh: INK_SEA_LORD_NAME_ZH,
-          hp: boss.hp,
-          maxHp: boss.maxHp,
-          phase: boss.bossPhase ?? 1,
-          maxPhases: INK_SEA_LORD_MAX_PHASES,
-          phaseTransitionTimer: this.bossRuntime.phaseTransitionTimer,
-          attackKind: this.bossRuntime.attackKind,
-          attackTelegraphProgress: this.bossRuntime.attackTelegraphProgress,
-          aimLines: this.bossRuntime.aimLines,
-          zones: this.inkSeaZones,
-          inkSeaInset: this.inkSeaInset,
-          inkSeaTargetInset: this.inkSeaTargetInset,
-          exposeTimer: this.bossRuntime.exposeTimer,
-          exposeDuration: INK_SEA_LORD_EXPOSE_DURATION_SEC,
-        };
-      }
-      const exposeSealRing =
-        (this.bossRuntime.attackKind === 'ink_seal_collapse' ||
-          this.inkSealResidualTimer > 0) &&
-        this.inkSealSafeMode !== undefined;
-      return {
-        enemyId: boss.id,
-        bossId: INK_SEA_LORD_ID,
-        nameZh: INK_SEA_LORD_NAME_ZH,
-        hp: boss.hp,
-        maxHp: boss.maxHp,
-        phase: boss.bossPhase ?? 1,
-        maxPhases: INK_SEA_LORD_MAX_PHASES,
-        phaseTransitionTimer: this.bossRuntime.phaseTransitionTimer,
-        attackKind: this.bossRuntime.attackKind,
-        attackTelegraphProgress: this.bossRuntime.attackTelegraphProgress,
-        aimLines: this.bossRuntime.aimLines,
-        zones: this.inkSeaZones,
-        inkSeaInset: this.inkSeaInset,
-        inkSeaTargetInset: this.inkSeaTargetInset,
-        exposeTimer: this.bossRuntime.exposeTimer,
-        exposeDuration: this.inkSeaExposeDuration,
-        isHighLampVariant: true,
-        exposeDamageMult: this.inkSealExposeBonusActive
+        out.exposeDuration = INK_SEA_LORD_EXPOSE_DURATION_SEC;
+        out.isHighLampVariant = undefined;
+        out.ringSafeMode = undefined;
+        out.ringSafeBoundaryRadius = undefined;
+        out.exposeDamageMult = undefined;
+      } else {
+        const exposeSealRing =
+          (this.bossRuntime.attackKind === 'ink_seal_collapse' ||
+            this.inkSealResidualTimer > 0) &&
+          this.inkSealSafeMode !== undefined;
+        out.exposeDuration = this.inkSeaExposeDuration;
+        out.isHighLampVariant = true;
+        out.ringSafeMode = exposeSealRing ? this.inkSealSafeMode : undefined;
+        out.ringSafeBoundaryRadius = exposeSealRing
+          ? INK_SEAL_COLLAPSE_BOUNDARY_R
+          : undefined;
+        out.exposeDamageMult = this.inkSealExposeBonusActive
           ? INK_SEAL_COLLAPSE_EXPOSE_DAMAGE_MULT
-          : INK_SEA_LORD_EXPOSE_DAMAGE_MULT,
-        ...(exposeSealRing
-          ? {
-              ringSafeMode: this.inkSealSafeMode,
-              ringSafeBoundaryRadius: INK_SEAL_COLLAPSE_BOUNDARY_R,
-            }
-          : {}),
-      };
+          : INK_SEA_LORD_EXPOSE_DAMAGE_MULT;
+      }
+      return out;
     }
     if (boss.kind === THOUSAND_LANTERNS_ID) {
+      out.enemyId = boss.id;
+      out.bossId = THOUSAND_LANTERNS_ID;
+      out.nameZh = THOUSAND_LANTERNS_NAME_ZH;
+      out.hp = boss.hp;
+      out.maxHp = boss.maxHp;
+      out.phase = boss.bossPhase ?? 1;
+      out.maxPhases = THOUSAND_LANTERNS_MAX_PHASES;
+      out.phaseTransitionTimer = this.bossRuntime.phaseTransitionTimer;
+      out.attackKind = this.bossRuntime.attackKind;
+      out.attackTelegraphProgress = this.bossRuntime.attackTelegraphProgress;
+      out.aimLines = this.bossRuntime.aimLines;
+      out.pillars = this.lanternPillars;
+      out.zones = this.lanternZones;
+      out.inkSeaInset = undefined;
+      out.inkSeaTargetInset = undefined;
+      out.exposeTimer = this.bossRuntime.exposeTimer;
+      out.ringSafeMode = undefined;
+      out.ringSafeBoundaryRadius = undefined;
       if (!isHighLamp) {
-        return {
-          enemyId: boss.id,
-          bossId: THOUSAND_LANTERNS_ID,
-          nameZh: THOUSAND_LANTERNS_NAME_ZH,
-          hp: boss.hp,
-          maxHp: boss.maxHp,
-          phase: boss.bossPhase ?? 1,
-          maxPhases: THOUSAND_LANTERNS_MAX_PHASES,
-          phaseTransitionTimer: this.bossRuntime.phaseTransitionTimer,
-          attackKind: this.bossRuntime.attackKind,
-          attackTelegraphProgress: this.bossRuntime.attackTelegraphProgress,
-          aimLines: this.bossRuntime.aimLines,
-          pillars: this.lanternPillars,
-          zones: this.lanternZones,
-          exposeTimer: this.bossRuntime.exposeTimer,
-          exposeDuration: THOUSAND_LANTERNS_EXPOSE_DURATION_SEC,
-        };
+        out.exposeDuration = THOUSAND_LANTERNS_EXPOSE_DURATION_SEC;
+        out.isHighLampVariant = undefined;
+        out.pillarSpinDir = undefined;
+        out.exposeDamageMult = undefined;
+      } else {
+        out.exposeDuration = this.lanternExposeDuration;
+        out.isHighLampVariant = true;
+        out.pillarSpinDir = this.lanternPillarSpinDir;
+        out.exposeDamageMult = THOUSAND_LANTERNS_EXPOSE_DAMAGE_MULT;
       }
-      return {
-        enemyId: boss.id,
-        bossId: THOUSAND_LANTERNS_ID,
-        nameZh: THOUSAND_LANTERNS_NAME_ZH,
-        hp: boss.hp,
-        maxHp: boss.maxHp,
-        phase: boss.bossPhase ?? 1,
-        maxPhases: THOUSAND_LANTERNS_MAX_PHASES,
-        phaseTransitionTimer: this.bossRuntime.phaseTransitionTimer,
-        attackKind: this.bossRuntime.attackKind,
-        attackTelegraphProgress: this.bossRuntime.attackTelegraphProgress,
-        aimLines: this.bossRuntime.aimLines,
-        pillars: this.lanternPillars,
-        zones: this.lanternZones,
-        exposeTimer: this.bossRuntime.exposeTimer,
-        exposeDuration: this.lanternExposeDuration,
-        isHighLampVariant: true,
-        pillarSpinDir: this.lanternPillarSpinDir,
-        exposeDamageMult: THOUSAND_LANTERNS_EXPOSE_DAMAGE_MULT,
-      };
+      return out;
     }
-    return buildBossSnapshot(boss, this.bossRuntime, isHighLamp);
+    return buildBossSnapshotInto(boss, this.bossRuntime, isHighLamp, out);
   }
 
   /**

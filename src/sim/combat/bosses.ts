@@ -2,7 +2,10 @@ import type { BossId, EnemyId } from '../contracts';
 import type {
   ArenaConfig,
   BossAttackKind,
+  BossLanternPillar,
   BossStateSnapshot,
+  BossTelemetryLine,
+  BossTelemetryZone,
   EnemyEntity,
   PlayerState,
   ShockwaveKind,
@@ -1011,6 +1014,93 @@ function spawnPaperJudgeVerdictSeal(
   slot.active = false;
   rt.verdictZones[0] = slot;
   rt.verdictZones.length = 1;
+}
+
+export interface MutableBossStateSnapshot {
+  enemyId: number;
+  bossId: BossId;
+  nameZh: string;
+  hp: number;
+  maxHp: number;
+  phase: number;
+  maxPhases: number;
+  phaseTransitionTimer: number;
+  attackKind: BossAttackKind;
+  attackTelegraphProgress: number;
+  aimLines: readonly BossTelemetryLine[];
+  pillars: readonly BossLanternPillar[] | undefined;
+  zones: readonly BossTelemetryZone[] | undefined;
+  inkSeaInset: number | undefined;
+  inkSeaTargetInset: number | undefined;
+  exposeTimer: number | undefined;
+  exposeDuration: number | undefined;
+  isHighLampVariant: boolean | undefined;
+  pillarSpinDir: 1 | -1 | undefined;
+  ringSafeMode: 'inner_safe' | 'outer_safe' | undefined;
+  ringSafeBoundaryRadius: number | undefined;
+  exposeDamageMult: number | undefined;
+}
+
+const EMPTY_BOSS_AIM_LINES: readonly BossTelemetryLine[] = [];
+
+export function createEmptyBossSnapshotCache(): MutableBossStateSnapshot {
+  return {
+    enemyId: -1,
+    bossId: PAPER_JUDGE_ID,
+    nameZh: '',
+    hp: 0,
+    maxHp: 0,
+    phase: 1,
+    maxPhases: 1,
+    phaseTransitionTimer: 0,
+    attackKind: 'none',
+    attackTelegraphProgress: 0,
+    aimLines: EMPTY_BOSS_AIM_LINES,
+    pillars: undefined,
+    zones: undefined,
+    inkSeaInset: undefined,
+    inkSeaTargetInset: undefined,
+    exposeTimer: undefined,
+    exposeDuration: undefined,
+    isHighLampVariant: undefined,
+    pillarSpinDir: undefined,
+    ringSafeMode: undefined,
+    ringSafeBoundaryRadius: undefined,
+    exposeDamageMult: undefined,
+  };
+}
+
+export function buildBossSnapshotInto(
+  boss: EnemyEntity,
+  rt: BossRuntimeState,
+  isHighLampVariant: boolean,
+  out: MutableBossStateSnapshot,
+): BossStateSnapshot {
+  out.enemyId = boss.id;
+  out.bossId = rt.bossId;
+  out.nameZh = PAPER_JUDGE_NAME_ZH;
+  out.hp = boss.hp;
+  out.maxHp = boss.maxHp;
+  out.phase = boss.bossPhase ?? 1;
+  out.maxPhases = PAPER_JUDGE_MAX_PHASES;
+  out.phaseTransitionTimer = rt.phaseTransitionTimer;
+  out.attackKind = rt.attackKind;
+  out.attackTelegraphProgress = rt.attackTelegraphProgress;
+  out.aimLines = rt.aimLines;
+  out.pillars = undefined;
+  out.zones = isHighLampVariant ? rt.verdictZones : undefined;
+  out.inkSeaInset = undefined;
+  out.inkSeaTargetInset = undefined;
+  out.exposeTimer = rt.exposeTimer;
+  out.exposeDuration = PAPER_JUDGE_EXPOSE_DURATION_SEC;
+  out.isHighLampVariant = isHighLampVariant ? true : undefined;
+  out.pillarSpinDir = undefined;
+  out.ringSafeMode = undefined;
+  out.ringSafeBoundaryRadius = undefined;
+  out.exposeDamageMult = isHighLampVariant
+    ? PAPER_JUDGE_EXPOSE_DAMAGE_MULT
+    : undefined;
+  return out;
 }
 
 export function buildBossSnapshot(
