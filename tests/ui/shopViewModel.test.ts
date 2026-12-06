@@ -967,14 +967,14 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
 
     const models = buildShopShelfViewModels(customState, player, undefined, SHOP_ITEMS_BY_ID);
 
-    // 1. 凡品（已持 2 件，无上限，流派 thunder/shadow 未命中）
+    // 1. 凡品（已持 2 件，[BAL-CARDS-01] 补齐防具/闪避限持 maxOwned=4，流派 thunder/shadow 未命中）
     expect(models[0]!.rarity).toBe('common');
     expect(models[0]!.isLegendary).toBe(false);
     expect(models[0]!.accentColor).toBe('#7A8E96');
     expect(models[0]!.subtitle).toBe('凡品器物');
     expect(models[0]!.synergyTag).toBe('轻身走位');
     expect(models[0]!.synergyMatched).toBe(false);
-    expect(models[0]!.ownedBadge).toBe('已持 ×2');
+    expect(models[0]!.ownedBadge).toBe('已持 2/4');
     expect(models[0]!.canBuy).toBe(true);
 
     // 2. 良品（未持有，无上限，流派 shadow/misc 未命中）
@@ -11911,5 +11911,19 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(aggT2Hits / 160).toBeGreaterThanOrEqual(0.35);
     expect(aggT2Merged / 160).toBeGreaterThanOrEqual(0.28);
     expect(aggT2Hits).toBeGreaterThanOrEqual((aggT3Total / t3Ids.length) * 3);
+  });
+
+  it('[BAL-CARDS-01] formatPlayerStatsView 对生命回复 >= 15 与护甲 >= 35 准确展示 (顶) 与 capped 态', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 0).stats;
+    const entries = formatPlayerStatsView({ ...base, hpRegen: 22, armor: 48, dodge: 0.75 });
+    const regen = entries.find((e) => e.key === 'hpRegen')!;
+    const armor = entries.find((e) => e.key === 'armor')!;
+    const dodge = entries.find((e) => e.key === 'dodge')!;
+    expect(regen.tone).toBe('capped');
+    expect(regen.valueText).toBe('+15/s (顶)');
+    expect(armor.tone).toBe('capped');
+    expect(armor.valueText).toBe('35 (减伤70%) (顶)');
+    expect(dodge.tone).toBe('capped');
+    expect(dodge.valueText).toBe('60% (顶)');
   });
 });

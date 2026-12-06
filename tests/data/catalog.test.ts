@@ -17,6 +17,7 @@ import {
   MANUAL_PACK_CATALOG,
   MANUAL_PACK_RARITY_WEIGHTS_BY_PHASE,
   MANUAL_PACKS_BY_ID,
+  PLAYER_STAT_BOUNDS,
   SECTS,
   SHOP_ITEMS,
   SHOP_ITEMS_BY_ID,
@@ -1155,5 +1156,41 @@ describe('Inkwick Content Catalog Integrity (src/data/)', () => {
 
     expect(seenIds.size).toBe(8);
     expect(seenNames.size).toBe(8);
+  });
+
+  it('[Bilateral-1] 后期防不死身封顶：maxHpRegen=15 / maxArmor=35 硬夹取（保留负值），且全部正防御/续航/闪避器物均有 maxOwned 限持', () => {
+    expect(PLAYER_STAT_BOUNDS.maxHpRegen).toBe(15);
+    expect(PLAYER_STAT_BOUNDS.maxArmor).toBe(35);
+
+    const godMode = applyStatModifiers(BASE_PLAYER_STATS, [
+      { hpRegen: 61, armor: 55, dodge: 0.9 },
+    ]);
+    expect(godMode.hpRegen).toBe(15);
+    expect(godMode.armor).toBe(35);
+    expect(godMode.dodge).toBe(0.6);
+
+    // 负值代价（如玻璃大炮扣甲/扣回血）严禁被上限逻辑吞掉
+    const glassCannon = applyStatModifiers(BASE_PLAYER_STATS, [
+      { hpRegen: -2, armor: -3 },
+    ]);
+    expect(glassCannon.hpRegen).toBe(-2);
+    expect(glassCannon.armor).toBe(-3);
+
+    // 朱砂安神茶与长明灯油回血调优且文案与 statModifiers 严格一致
+    expect(SHOP_ITEMS_BY_ID.cinnabar_tea!.statModifiers.hpRegen).toBe(3);
+    expect(SHOP_ITEMS_BY_ID.cinnabar_tea!.pros).toContain('+3 生命回复/秒');
+    expect(SHOP_ITEMS_BY_ID.cinnabar_tea!.maxOwned).toBe(3);
+    expect(SHOP_ITEMS_BY_ID.soul_lantern_oil!.statModifiers.hpRegen).toBe(4);
+    expect(SHOP_ITEMS_BY_ID.soul_lantern_oil!.pros).toContain('+4 生命回复/秒');
+
+    // 所有提供正 hpRegen / armor / dodge 的器物均须显式配置 maxOwned（1..4）
+    for (const item of SHOP_ITEMS) {
+      const m = item.statModifiers;
+      const isDefOrSustain = (m.hpRegen ?? 0) > 0 || (m.armor ?? 0) > 0 || (m.dodge ?? 0) > 0;
+      if (isDefOrSustain) {
+        expect(item.maxOwned, `${item.id} 缺少 maxOwned 上限`).toBeGreaterThanOrEqual(1);
+        expect(item.maxOwned, `${item.id} maxOwned 过高`).toBeLessThanOrEqual(4);
+      }
+    }
   });
 });

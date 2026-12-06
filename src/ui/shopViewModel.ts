@@ -2398,7 +2398,11 @@ export function formatPlayerStatsView(
   wicks?: readonly WickState[],
 ): readonly StatDisplayEntry[] {
   const pct = (v: number) => `${Math.round(v * 100)}%`;
-  const armorDrPct = Math.round(computeHyperbolicArmorReduction(stats.armor) * 100);
+  const effectiveHpRegen = Math.min(PLAYER_STAT_BOUNDS.maxHpRegen, Number(stats.hpRegen.toFixed(1)));
+  const isHpRegenCapped = stats.hpRegen >= PLAYER_STAT_BOUNDS.maxHpRegen;
+  const effectiveArmor = Math.min(PLAYER_STAT_BOUNDS.maxArmor, Math.round(stats.armor));
+  const isArmorCapped = stats.armor >= PLAYER_STAT_BOUNDS.maxArmor;
+  const armorDrPct = Math.round(computeHyperbolicArmorReduction(effectiveArmor) * 100);
   const effectiveDodge = Math.min(PLAYER_STAT_BOUNDS.maxDodge, Math.max(0, stats.dodge));
   const dodgePct = Math.round(effectiveDodge * 100);
   const critPct = Math.round(stats.critChance * 100);
@@ -2428,29 +2432,33 @@ export function formatPlayerStatsView(
     {
       key: 'hpRegen',
       label: '生命回复',
-      valueText: `${stats.hpRegen >= 0 ? '+' : ''}${Number(stats.hpRegen.toFixed(1))}/s`,
+      valueText: `${effectiveHpRegen >= 0 ? '+' : ''}${effectiveHpRegen}/s${isHpRegenCapped ? ' (顶)' : ''}`,
       tone:
-        stats.hpRegen > BASE_PLAYER_STATS.hpRegen
-          ? 'positive'
-          : stats.hpRegen < BASE_PLAYER_STATS.hpRegen
-            ? 'negative'
-            : 'neutral',
+        isHpRegenCapped
+          ? 'capped'
+          : stats.hpRegen > BASE_PLAYER_STATS.hpRegen
+            ? 'positive'
+            : stats.hpRegen < BASE_PLAYER_STATS.hpRegen
+              ? 'negative'
+              : 'neutral',
     },
     {
       key: 'armor',
       label: '护甲',
       valueText:
-        stats.armor > 0
-          ? `${Math.round(stats.armor)} (减伤${armorDrPct}%)`
-          : stats.armor < 0
-            ? `${Math.round(stats.armor)} (承伤+${Math.round(Math.min(1, Math.abs(stats.armor) / 15) * 100)}%)`
-            : `${Math.round(stats.armor)}`,
+        effectiveArmor > 0
+          ? `${effectiveArmor} (减伤${armorDrPct}%)${isArmorCapped ? ' (顶)' : ''}`
+          : effectiveArmor < 0
+            ? `${effectiveArmor} (承伤+${Math.round(Math.min(1, Math.abs(effectiveArmor) / 15) * 100)}%)`
+            : `${effectiveArmor}`,
       tone:
-        stats.armor > BASE_PLAYER_STATS.armor
-          ? 'positive'
-          : stats.armor < BASE_PLAYER_STATS.armor
-            ? 'negative'
-            : 'neutral',
+        isArmorCapped
+          ? 'capped'
+          : stats.armor > BASE_PLAYER_STATS.armor
+            ? 'positive'
+            : stats.armor < BASE_PLAYER_STATS.armor
+              ? 'negative'
+              : 'neutral',
     },
     {
       key: 'dodge',

@@ -47,6 +47,8 @@ export const BASE_PLAYER_STATS: Readonly<PlayerStats> = {
 /** 玩家属性防爆边界（对齐 docs/BALANCE.md §4.1） */
 export const PLAYER_STAT_BOUNDS = {
   minMaxHp: 1,
+  maxHpRegen: 15,
+  maxArmor: 35,
   maxDodge: 0.6,
   minCritChance: 0,
   maxCritChance: 1.0,
@@ -106,8 +108,8 @@ export function applyStatModifiers(
 
   return {
     maxHp: Math.max(PLAYER_STAT_BOUNDS.minMaxHp, Math.round(maxHpFlat * Math.max(0.2, 1 + maxHpPctSum))),
-    hpRegen: Number(hpRegen.toFixed(2)),
-    armor: Math.round(armor),
+    hpRegen: Math.min(PLAYER_STAT_BOUNDS.maxHpRegen, Number(hpRegen.toFixed(2))),
+    armor: Math.min(PLAYER_STAT_BOUNDS.maxArmor, Math.round(armor)),
     dodge: clamp(Number(dodge.toFixed(4)), 0, PLAYER_STAT_BOUNDS.maxDodge),
     moveSpeed: Math.max(
       PLAYER_STAT_BOUNDS.minMoveSpeed,
