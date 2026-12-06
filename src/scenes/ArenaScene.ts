@@ -5595,7 +5595,12 @@ export class ArenaScene extends Phaser.Scene {
       snap.arena,
       snap.phase,
     );
-    this.audio.handleEliteAffixFeedback(events, snap.enemies, snap.phase);
+    this.audio.handleEliteAffixFeedback(
+      events,
+      snap.enemies,
+      snap.phase,
+      snap.player,
+    );
     this.audio.handleBulletGraze(snap.projectiles, snap.player, snap.phase);
     this.audio.handleDawnCountdown(
       snap.nightTimeRemaining,

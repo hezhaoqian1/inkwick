@@ -1573,7 +1573,7 @@ describe('New-Player UX Audit — Fix #4: N14 Pillars Hand-Dock Threat & Empty-D
     expect(cue).toBeDefined();
     expect(cue!.text.visible).toBe(true);
     expect(cue!.text.text).toBe('冲刺充能中');
-    expect(cue!.y).toBe(384); // player y - 36
+    expect(cue!.y).toBe(418); // clamped safely below top HUD (scrollY 296 + 122px WickBar safe inset)
     // Deep pine-slate ink (#2C3E4A) + warm xuan-paper stroke (#F8F4EA): AAA contrast on #F4EFE2, zero §7 red/orange
     expect(cue!.text.style.color).toBe('#2C3E4A');
     expect(cue!.text.style.stroke).toBe('#F8F4EA');

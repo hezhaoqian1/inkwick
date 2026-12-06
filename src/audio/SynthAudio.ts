@@ -1134,13 +1134,17 @@ export class SynthAudio {
           this.activeLeapingFrogIds.add(e.id);
           if (!this.seenLeapingFrogIds.has(e.id)) {
             this.seenLeapingFrogIds.add(e.id);
-            sawFrogLeap = true;
+            if (this.isWithinAudibleRange(e.x, e.y, player)) {
+              sawFrogLeap = true;
+            }
           }
         } else if (e.kind === 'folding_fan' && e.aiState === 'telegraph') {
           this.activeFanTelegraphIds.add(e.id);
           if (!this.seenFanTelegraphIds.has(e.id)) {
             this.seenFanTelegraphIds.add(e.id);
-            sawFanSnap = true;
+            if (this.isWithinAudibleRange(e.x, e.y, player)) {
+              sawFanSnap = true;
+            }
           }
         }
       }
@@ -1195,6 +1199,7 @@ export class SynthAudio {
     events?: readonly SimEvent[],
     enemies?: readonly EnemyEntity[],
     phase?: GamePhase,
+    player?: Readonly<PlayerState> | null,
   ): void {
     if (phase && phase !== 'combat') {
       if (this.trackedSplittingEliteIds.size > 0) this.trackedSplittingEliteIds.clear();
@@ -1245,11 +1250,13 @@ export class SynthAudio {
           const prevCd = this.prevReflectCooldownByEnemyId.get(e.id) ?? 0;
           const curCd = e.reflectCooldown ?? 0;
           const silenced = (e.reflectSilenceTimer ?? 0) > 0;
-          if (!silenced && prevHits < 2 && curHits >= 2) {
-            sawReflectChargeWarn = true;
-          }
-          if (prevCd <= 0 && curCd > 0) {
-            sawReflectCounterShot = true;
+          if (this.isWithinAudibleRange(e.x, e.y, player)) {
+            if (!silenced && prevHits < 2 && curHits >= 2) {
+              sawReflectChargeWarn = true;
+            }
+            if (prevCd <= 0 && curCd > 0) {
+              sawReflectCounterShot = true;
+            }
           }
           this.prevReflectHitCountByEnemyId.set(e.id, curHits);
           this.prevReflectCooldownByEnemyId.set(e.id, curCd);
@@ -1279,15 +1286,19 @@ export class SynthAudio {
       for (let i = 0; i < evCount; i++) {
         const ev = events[i]!;
         if (ev.type === 'enemy_killed') {
-          if (this.trackedSplittingEliteIds.has(ev.enemyId)) {
+          if (
+            this.trackedSplittingEliteIds.has(ev.enemyId) &&
+            this.isWithinAudibleRange(ev.x, ev.y, player)
+          ) {
             sawSplitPop = true;
           }
         } else if (ev.type === 'damage_dealt') {
           if (ev.isDot === true || ev.crit) continue;
           if (
-            this.activeResilientEliteIds.has(ev.enemyId) ||
-            (this.trackedResilientEliteIds.has(ev.enemyId) &&
-              !this.activeArmorBrokenResilientIds.has(ev.enemyId))
+            (this.activeResilientEliteIds.has(ev.enemyId) ||
+              (this.trackedResilientEliteIds.has(ev.enemyId) &&
+                !this.activeArmorBrokenResilientIds.has(ev.enemyId))) &&
+            this.isWithinAudibleRange(ev.x, ev.y, player)
           ) {
             sawResilientClink = true;
           }
@@ -1480,7 +1491,7 @@ export class SynthAudio {
     enemies: readonly EnemyEntity[],
     phase: GamePhase = 'combat',
     night = 1,
-    player?: Readonly<PlayerState>,
+    player?: Readonly<PlayerState> | null,
   ): void {
     if (phase !== 'combat') {
       this.seenFusingGhostIds.clear();
@@ -1508,7 +1519,9 @@ export class SynthAudio {
         ev.kind === 'talisman_doll' &&
         this.trackedTalismanDollIds.has(ev.enemyId)
       ) {
-        sawDollSplit = true;
+        if (this.isWithinAudibleRange(ev.x, ev.y, player)) {
+          sawDollSplit = true;
+        }
         this.trackedTalismanDollIds.delete(ev.enemyId);
       } else if (
         !sawUmbrellaBlock &&
@@ -1517,6 +1530,7 @@ export class SynthAudio {
         !ev.isDot &&
         !ev.isSpell
       ) {
+        if (!this.isWithinAudibleRange(ev.x, ev.y, player)) continue;
         for (let j = 0; j < enemies.length; j++) {
           const e = enemies[j];
           if (e.id !== ev.enemyId) continue;
@@ -1565,34 +1579,44 @@ export class SynthAudio {
         this.activeFusingGhostIds.add(e.id);
         if (!this.seenFusingGhostIds.has(e.id)) {
           this.seenFusingGhostIds.add(e.id);
-          sawFuse = true;
+          if (this.isWithinAudibleRange(e.x, e.y, player)) {
+            sawFuse = true;
+          }
         }
       } else if (e.kind === 'crow_flock' && e.aiState === 'charge') {
         this.activeChargingCrowIds.add(e.id);
         if (!this.seenChargingCrowIds.has(e.id)) {
           this.seenChargingCrowIds.add(e.id);
-          sawCrowDive = true;
+          if (this.isWithinAudibleRange(e.x, e.y, player)) {
+            sawCrowDive = true;
+          }
         }
       } else if (e.kind === 'inkstone_golem' && e.aiState === 'telegraph') {
         this.activeGolemWindupIds.add(e.id);
         if (!this.seenGolemWindupIds.has(e.id)) {
           this.seenGolemWindupIds.add(e.id);
-          sawGolemWindup = true;
+          if (this.isWithinAudibleRange(e.x, e.y, player)) {
+            sawGolemWindup = true;
+          }
         }
       } else if (e.kind === 'paper_kite' && e.aiState === 'telegraph') {
         this.activeKiteTelegraphIds.add(e.id);
         if (!this.seenKiteTelegraphIds.has(e.id)) {
           this.seenKiteTelegraphIds.add(e.id);
-          sawKiteDraw = true;
-          if (e.elite && night >= PAPER_KITE_ELITE_MIN_NIGHT) {
-            sawEliteKiteDraw = true;
+          if (this.isWithinAudibleRange(e.x, e.y, player)) {
+            sawKiteDraw = true;
+            if (e.elite && night >= PAPER_KITE_ELITE_MIN_NIGHT) {
+              sawEliteKiteDraw = true;
+            }
           }
         }
       } else if (e.kind === 'night_watchman' && e.aiState === 'telegraph') {
         this.activeWatchmanWindupIds.add(e.id);
         if (!this.seenWatchmanWindupIds.has(e.id)) {
           this.seenWatchmanWindupIds.add(e.id);
-          sawWatchmanWindup = true;
+          if (this.isWithinAudibleRange(e.x, e.y, player)) {
+            sawWatchmanWindup = true;
+          }
         }
       } else if (
         e.kind === 'talisman_doll' &&
@@ -2191,7 +2215,7 @@ export class SynthAudio {
     ) {
       return;
     }
-    if (!this.reserveVoice(now, 0.2, false)) return;
+    if (!this.reserveVoice(now, 0.2, true, true)) return;
     this.lastDashAt = now;
 
     const id: WalkerId = walkerId ?? 'lantern_bearer';
@@ -6031,7 +6055,7 @@ export class SynthAudio {
     ) {
       return;
     }
-    if (!this.reserveVoice(now, 0.08, false)) return;
+    if (!this.reserveVoice(now, 0.08, true)) return;
     this.lastActionUnavailableAt = now;
 
     for (let i = 0; i < ACTION_UNAVAILABLE_TAPS.length; i++) {
@@ -6079,7 +6103,7 @@ export class SynthAudio {
       return;
     }
     const clampedCount = Math.min(3, Math.max(1, Math.floor(nodeCount)));
-    if (!this.reserveVoice(now, clampedCount >= 3 ? 0.24 : 0.14, false)) return;
+    if (!this.reserveVoice(now, clampedCount >= 3 ? 0.24 : 0.14, true)) return;
     this.lastFormationPlaceAt = now;
 
     // 1) Crisp jade/wood Go-stone click transient
@@ -6136,7 +6160,7 @@ export class SynthAudio {
     const clampedCount = Math.min(3, Math.max(1, Math.floor(nodeCount)));
     const safeHits = Number.isFinite(enemiesHit) && enemiesHit > 0 ? Math.floor(enemiesHit) : 0;
     const dur = clampedCount >= 3 ? 0.44 : clampedCount === 2 ? 0.30 : 0.20;
-    if (!this.reserveVoice(now, clampedCount >= 3 ? dur + 0.08 : dur + 0.03, clampedCount >= 3)) {
+    if (!this.reserveVoice(now, clampedCount >= 3 ? dur + 0.08 : dur + 0.03, true)) {
       return;
     }
     this.lastFormationDetonateAt = now;
@@ -7262,7 +7286,7 @@ export class SynthAudio {
     ) {
       return;
     }
-    if (!this.reserveVoice(now, 0.28, false)) return;
+    if (!this.reserveVoice(now, 0.28, true)) return;
     this.lastLanternSpawnAt = now;
 
     const bell = ctx.createOscillator();
@@ -7309,7 +7333,7 @@ export class SynthAudio {
     ) {
       return;
     }
-    if (!this.reserveVoice(now, 0.14, false)) return;
+    if (!this.reserveVoice(now, 0.14, true)) return;
     this.lastLanternRangeAt = now;
 
     const osc = ctx.createOscillator();
@@ -7470,7 +7494,7 @@ export class SynthAudio {
     ) {
       return;
     }
-    if (!this.reserveVoice(now, 0.28, false)) return;
+    if (!this.reserveVoice(now, 0.28, true)) return;
     this.lastWellspringSpawnAt = now;
 
     const bell = ctx.createOscillator();
@@ -7517,7 +7541,7 @@ export class SynthAudio {
     ) {
       return;
     }
-    if (!this.reserveVoice(now, 0.3, false)) return;
+    if (!this.reserveVoice(now, 0.3, true)) return;
     this.lastDualLanternSpawnAt = now;
 
     const bell = ctx.createOscillator();
@@ -7861,6 +7885,28 @@ export class SynthAudio {
   }
 
   // --- Internal AudioContext lifecycle & voice budget ---
+
+  /**
+   * Returns true if enemy world position `(ex, ey)` lies within the audible viewport envelope around `player`
+   * (`1280x720` viewport half-extents + modest audible margin: `|dx| <= 740 && |dy| <= 460`).
+   * Falls back to `true` when `player` is omitted (preserving backwards compatibility for headless callers).
+   */
+  private isWithinAudibleRange(
+    ex: number,
+    ey: number,
+    player?: Readonly<PlayerState> | null,
+  ): boolean {
+    if (!player) return true;
+    if (
+      !Number.isFinite(ex) ||
+      !Number.isFinite(ey) ||
+      !Number.isFinite(player.x) ||
+      !Number.isFinite(player.y)
+    ) {
+      return false;
+    }
+    return Math.abs(ex - player.x) <= 740 && Math.abs(ey - player.y) <= 460;
+  }
 
   private reserveVoice(
     now: number,
