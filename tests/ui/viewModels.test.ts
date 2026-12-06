@@ -10812,4 +10812,324 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
     expect(safeCyclePreview.nearReadyHoldCardIds).toEqual(['tp_e8', 'tp_f8', 'tp_e10']);
     expect(safeCyclePreview.nearReadyDeckOutCount).toBe(2);
   });
+
+  it('[BUILD-UX-3] 战中非满手超集升级提示：四条→五条与同元素→同顺的活张精准计数、满手/死听抑制与 HandUI DOM/缓存联动', () => {
+    const mk = (
+      id: string,
+      element: Card['element'],
+      rank: Card['rank'],
+      seal: Card['seal'] = 'none',
+    ): Card => ({ id, element, rank, seal });
+
+    const shadowWicks: readonly WickState[] = [
+      { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+      { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
+    ];
+    const frostWicks: readonly WickState[] = [
+      { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+    ];
+
+    // 1. 四条（6/8 手牌持 4 张 2 点）+ 牌库余 3 张 2 点 -> 提示「库余 3 张可升【五条】」
+    const quadHand6: readonly Card[] = [
+      mk('q_e2', 'ember', 2),
+      mk('q_f2', 'frost', 2),
+      mk('q_t2', 'thunder', 2),
+      mk('q_s2', 'shadow', 2),
+      mk('q_e7', 'ember', 7),
+      mk('q_f9', 'frost', 9),
+    ];
+    const quadDeck3Outs: readonly Card[] = [
+      ...quadHand6,
+      mk('q_dk_e2b', 'ember', 2),
+      mk('q_dk_f2b', 'frost', 2),
+      mk('q_dk_s2b', 'shadow', 2),
+      mk('q_dk_t5', 'thunder', 5),
+      mk('q_dk_s10', 'shadow', 10),
+    ];
+    const quadCue = computeBuildReadyHandCue(quadHand6, shadowWicks, WICKS_BY_ID, SECTS, {
+      deckCards: quadDeck3Outs,
+      maxHandSize: 8,
+    })!;
+    expect(quadCue).not.toBeNull();
+    expect(quadCue.handType).toBe('four_of_a_kind');
+    expect(quadCue.supersetUpgradeTarget).toBe('five_of_a_kind');
+    expect(quadCue.supersetUpgradeOutCount).toBe(3);
+    expect(quadCue.supersetUpgradeHint).toBe('库余 3 张可升【五条】');
+
+    // 0 灯芯通用推荐同样支持四条→五条超集提示
+    const starterQuadCue = computeStarterReadyHandCue(quadHand6, {
+      deckCards: quadDeck3Outs,
+      maxHandSize: 8,
+      nightNumber: 1,
+    })!;
+    expect(starterQuadCue.handType).toBe('four_of_a_kind');
+    expect(starterQuadCue.supersetUpgradeTarget).toBe('five_of_a_kind');
+    expect(starterQuadCue.supersetUpgradeOutCount).toBe(3);
+    expect(starterQuadCue.supersetUpgradeHint).toBe('库余 3 张可升【五条】');
+
+    // 2. 严守安全红线：满手（8/8 或 effectiveMaxHandSize === 6）、死听（0 活张）、未传 deckCards 均严格抑制
+    const quadHand8: readonly Card[] = [
+      ...quadHand6,
+      mk('q_t4', 'thunder', 4),
+      mk('q_s6', 'shadow', 6),
+    ];
+    const quadFullHandCue = computeBuildReadyHandCue(quadHand8, shadowWicks, WICKS_BY_ID, SECTS, {
+      deckCards: [...quadDeck3Outs, mk('q_t4', 'thunder', 4), mk('q_s6', 'shadow', 6)],
+      maxHandSize: 8,
+    })!;
+    expect(quadFullHandCue.handType).toBe('four_of_a_kind');
+    expect(quadFullHandCue.supersetUpgradeTarget).toBeUndefined();
+    expect(quadFullHandCue.supersetUpgradeOutCount).toBeUndefined();
+    expect(quadFullHandCue.supersetUpgradeHint).toBeUndefined();
+
+    const quadFull6LimitCue = computeBuildReadyHandCue(quadHand6, shadowWicks, WICKS_BY_ID, SECTS, {
+      deckCards: quadDeck3Outs,
+      effectiveMaxHandSize: 6,
+    })!;
+    expect(quadFull6LimitCue.supersetUpgradeHint).toBeUndefined();
+
+    const quadDeadDeck: readonly Card[] = [
+      ...quadHand6,
+      mk('q_dk_e5', 'ember', 5),
+      mk('q_dk_f8', 'frost', 8),
+      mk('q_dk_t10', 'thunder', 10),
+    ];
+    const quadDeadCue = computeBuildReadyHandCue(quadHand6, shadowWicks, WICKS_BY_ID, SECTS, {
+      deckCards: quadDeadDeck,
+      maxHandSize: 8,
+    })!;
+    expect(quadDeadCue.handType).toBe('four_of_a_kind');
+    expect(quadDeadCue.supersetUpgradeTarget).toBeUndefined();
+    expect(quadDeadCue.supersetUpgradeOutCount).toBeUndefined();
+    expect(quadDeadCue.supersetUpgradeHint).toBeUndefined();
+
+    const quadNoDeckCue = computeBuildReadyHandCue(quadHand6, shadowWicks, WICKS_BY_ID, SECTS)!;
+    expect(quadNoDeckCue.supersetUpgradeHint).toBeUndefined();
+
+    // 3. 同元素（6/8 手牌持 5 张霜牌 5,6,7,8 + 2）+ 牌库含 霜4 与 霜9（另混入非霜 烬4 绝不误计）-> 「库余 2 张可升【同顺】」
+    const flushHand6: readonly Card[] = [
+      mk('fl_f5', 'frost', 5),
+      mk('fl_f6', 'frost', 6),
+      mk('fl_f7', 'frost', 7),
+      mk('fl_f8', 'frost', 8),
+      mk('fl_f2', 'frost', 2),
+      mk('fl_e10', 'ember', 10),
+    ];
+    const flushDeck2Outs: readonly Card[] = [
+      ...flushHand6,
+      mk('fl_dk_f4', 'frost', 4),
+      mk('fl_dk_f9', 'frost', 9),
+      mk('fl_dk_e4', 'ember', 4), // 异色 4 不可计入同顺活张
+      mk('fl_dk_t9', 'thunder', 9), // 异色 9 不可计入同顺活张
+      mk('fl_dk_f1', 'frost', 1), // 霜 1 不补 5-6-7-8 同顺
+    ];
+    const flushCue = computeBuildReadyHandCue(flushHand6, frostWicks, WICKS_BY_ID, SECTS, {
+      deckCards: flushDeck2Outs,
+      maxHandSize: 8,
+    })!;
+    expect(flushCue).not.toBeNull();
+    expect(flushCue.handType).toBe('flush');
+    expect(flushCue.supersetUpgradeTarget).toBe('straight_flush');
+    expect(flushCue.supersetUpgradeOutCount).toBe(2);
+    expect(flushCue.supersetUpgradeHint).toBe('库余 2 张可升【同顺】');
+
+    // 同元素满手 8/8 与 0 活张均严格抑制
+    const flushHand8: readonly Card[] = [
+      ...flushHand6,
+      mk('fl_t3', 'thunder', 3),
+      mk('fl_s1', 'shadow', 1),
+    ];
+    expect(
+      computeBuildReadyHandCue(flushHand8, frostWicks, WICKS_BY_ID, SECTS, {
+        deckCards: [...flushDeck2Outs, mk('fl_t3', 'thunder', 3), mk('fl_s1', 'shadow', 1)],
+        maxHandSize: 8,
+      })!.supersetUpgradeHint,
+    ).toBeUndefined();
+
+    const flushDeadDeck: readonly Card[] = [
+      ...flushHand6,
+      mk('fl_dk_e4_only', 'ember', 4),
+      mk('fl_dk_t9_only', 'thunder', 9),
+      mk('fl_dk_f1_only', 'frost', 1),
+      mk('fl_dk_f10_only', 'frost', 10),
+    ];
+    expect(
+      computeBuildReadyHandCue(flushHand6, frostWicks, WICKS_BY_ID, SECTS, {
+        deckCards: flushDeadDeck,
+        maxHandSize: 8,
+      })!.supersetUpgradeHint,
+    ).toBeUndefined();
+
+    // 3b. 卡张同顺（4,6,7,8 + 2 缺 霜5）+ 规则改写灯芯（断桥雪+步雷诀 4 张成同顺）+ 已有完整同顺降档选同素时不误报
+    const gutshotFlushHand: readonly Card[] = [
+      mk('gs_f4', 'frost', 4),
+      mk('gs_f6', 'frost', 6),
+      mk('gs_f7', 'frost', 7),
+      mk('gs_f8', 'frost', 8),
+      mk('gs_f2', 'frost', 2),
+      mk('gs_s10', 'shadow', 10),
+    ];
+    const gutshotCue = computeBuildReadyHandCue(gutshotFlushHand, frostWicks, WICKS_BY_ID, SECTS, {
+      deckCards: [...gutshotFlushHand, mk('gs_dk_f5', 'frost', 5), mk('gs_dk_e5', 'ember', 5)],
+      maxHandSize: 8,
+    })!;
+    expect(gutshotCue.supersetUpgradeTarget).toBe('straight_flush');
+    expect(gutshotCue.supersetUpgradeOutCount).toBe(1);
+    expect(gutshotCue.supersetUpgradeHint).toBe('库余 1 张可升【同顺】');
+
+    const ruleModWicks: readonly WickState[] = [
+      { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+      { id: 'wick_step_lightning', sect: 'thunder', stacks: 0 },
+    ];
+    const fourCardFlushHand: readonly Card[] = [
+      mk('rm_f5', 'frost', 5),
+      mk('rm_f6', 'frost', 6),
+      mk('rm_f7', 'frost', 7),
+      mk('rm_f2', 'frost', 2),
+      mk('rm_e10', 'ember', 10),
+    ];
+    const ruleModCue = computeBuildReadyHandCue(fourCardFlushHand, ruleModWicks, WICKS_BY_ID, SECTS, {
+      deckCards: [
+        ...fourCardFlushHand,
+        mk('rm_dk_f4', 'frost', 4),
+        mk('rm_dk_f8', 'frost', 8),
+        mk('rm_dk_e4', 'ember', 4),
+      ],
+      maxHandSize: 8,
+    })!;
+    expect(ruleModCue.handType).toBe('flush');
+    expect(ruleModCue.supersetUpgradeTarget).toBe('straight_flush');
+    expect(ruleModCue.supersetUpgradeOutCount).toBe(2);
+    expect(ruleModCue.supersetUpgradeHint).toBe('库余 2 张可升【同顺】');
+
+    // 手牌已直接含完整 5 张霜同顺（4..8），即使诀谱倒挂使 flush 分高于 straight_flush，也绝不提示再等摸同顺
+    const alreadySfHand: readonly Card[] = [
+      mk('asf_f4', 'frost', 4),
+      mk('asf_f5', 'frost', 5),
+      mk('asf_f6', 'frost', 6),
+      mk('asf_f7', 'frost', 7),
+      mk('asf_f8', 'frost', 8),
+      mk('asf_f10', 'frost', 10),
+    ];
+    const alreadySfCue = computeBuildReadyHandCue(alreadySfHand, frostWicks, WICKS_BY_ID, SECTS, {
+      deckCards: [...alreadySfHand, mk('asf_dk_f9', 'frost', 9), mk('asf_dk_f3', 'frost', 3)],
+      maxHandSize: 8,
+      manualLevels: { flush: 12, straight_flush: 1 },
+    })!;
+    expect(alreadySfCue.supersetUpgradeHint).toBeUndefined();
+
+    // 4. HandUI DOM 闭环渲染、非阻塞选中、deckCards 活张耗尽缓存刷新与样式红线
+    const { doc, root } = createR2Dom();
+    const handUI = new HandUI({ bindGlobalContextMenu: false });
+    handUI.mount(root as unknown as HTMLElement);
+    try {
+      const pushState = (
+        hand: readonly Card[],
+        wicks: readonly WickState[],
+        deckCards: readonly Card[],
+        handLimit = 8,
+      ) => {
+        handUI.update({
+          hand,
+          handLimit,
+          drawPileCount: Math.max(0, deckCards.length - hand.length),
+          discardPileCount: 0,
+          drawProgress: 0.4,
+          castCooldownRemaining: 0,
+          wicks,
+          deckCards,
+          nightNumber: 3,
+        });
+      };
+
+      // 4a. 四条 + 3 活张 -> 与「选中「四条」」并列显示 .iw-superset-upgrade-pill
+      pushState(quadHand6, shadowWicks, quadDeck3Outs);
+      const ribbon = root.findAll((el) => el.classList.contains('iw-preview-ribbon'))[0]!;
+      expect(ribbon.classList.contains('is-build-ready')).toBe(true);
+      let pill = ribbon.findAll((el) => el.classList.contains('iw-superset-upgrade-pill'))[0]!;
+      expect(pill).toBeDefined();
+      expect(pill.textContent).toBe('库余 3 张可升【五条】');
+      expect(pill.title).toContain('五条');
+      expect(pill.title).toContain('四条');
+      const quadSelectBtn = ribbon.findAll((el) =>
+        el.classList.contains('iw-build-ready-select-btn'),
+      )[0]!;
+      expect(quadSelectBtn.textContent).toBe('选中「四条」');
+
+      // 4b. deckCards 减少至 1 活张 -> 实时刷新文案；耗尽最后 1 活张 -> 立即移除胶囊且保留选中按钮
+      const quadDeck1Out = quadDeck3Outs.filter(
+        (c) => c.id !== 'q_dk_e2b' && c.id !== 'q_dk_f2b',
+      );
+      pushState(quadHand6, shadowWicks, quadDeck1Out);
+      pill = ribbon.findAll((el) => el.classList.contains('iw-superset-upgrade-pill'))[0]!;
+      expect(pill.textContent).toBe('库余 1 张可升【五条】');
+
+      pushState(quadHand6, shadowWicks, quadDeadDeck);
+      expect(ribbon.findAll((el) => el.classList.contains('iw-superset-upgrade-pill'))).toHaveLength(
+        0,
+      );
+      expect(
+        ribbon.findAll((el) => el.classList.contains('iw-build-ready-select-btn'))[0]?.textContent,
+      ).toBe('选中「四条」');
+
+      // 4c. 同元素 + 2 活张 -> 显示「库余 2 张可升【同顺】」并与「选中「同元素」」共存，活张归零立刻隐藏
+      pushState(flushHand6, frostWicks, flushDeck2Outs);
+      pill = ribbon.findAll((el) => el.classList.contains('iw-superset-upgrade-pill'))[0]!;
+      expect(pill).toBeDefined();
+      expect(pill.textContent).toBe('库余 2 张可升【同顺】');
+      expect(pill.title).toContain('同元素顺子');
+      expect(
+        ribbon.findAll((el) => el.classList.contains('iw-build-ready-select-btn'))[0]?.textContent,
+      ).toBe('选中「同元素」');
+
+      pushState(flushHand6, frostWicks, flushDeadDeck);
+      expect(ribbon.findAll((el) => el.classList.contains('iw-superset-upgrade-pill'))).toHaveLength(
+        0,
+      );
+
+      // 4d. 0 灯芯 empty_starter 快路径同样支持 deckCards 活张失活即时刷新
+      pushState(quadHand6, [], quadDeck3Outs);
+      pill = ribbon.findAll((el) => el.classList.contains('iw-superset-upgrade-pill'))[0]!;
+      expect(pill).toBeDefined();
+      expect(pill.textContent).toBe('库余 3 张可升【五条】');
+
+      pushState(quadHand6, [], quadDeadDeck);
+      expect(ribbon.findAll((el) => el.classList.contains('iw-superset-upgrade-pill'))).toHaveLength(
+        0,
+      );
+
+      // 4e. 满手 8/8 立即抑制升级胶囊
+      pushState(quadHand8, shadowWicks, [
+        ...quadDeck3Outs,
+        mk('q_t4', 'thunder', 4),
+        mk('q_s6', 'shadow', 6),
+      ]);
+      expect(ribbon.findAll((el) => el.classList.contains('iw-superset-upgrade-pill'))).toHaveLength(
+        0,
+      );
+
+      // 4f. 零动态 innerHTML、零英文枚举泄漏、CSS 零 vw/vh 与零禁色
+      pushState(flushHand6, frostWicks, flushDeck2Outs);
+      const ribbonNodes = ribbon.findAll(() => true);
+      expect(ribbonNodes.every((el) => el.innerHTML === '')).toBe(true);
+      const englishEnumRe =
+        /\b(high_card|pair|two_pair|three_of_a_kind|flush|straight|full_house|four_of_a_kind|straight_flush|five_of_a_kind|ember|frost|thunder|shadow|ink_seal|glaze)\b/i;
+      expect(ribbon.allText()).not.toMatch(englishEnumRe);
+      expect(
+        ribbon.findAll((el) => el.classList.contains('iw-superset-upgrade-pill'))[0]!.title,
+      ).not.toMatch(englishEnumRe);
+
+      const injectedCss = doc.head.allText();
+      expect(injectedCss).not.toMatch(/\d+(vw|vh)\b/i);
+      const pillCssMatch =
+        injectedCss.match(/\.iw-superset-upgrade-pill[^{]*\{[^}]*\}/)?.[0] ?? '';
+      expect(pillCssMatch.length).toBeGreaterThan(0);
+      expect(pillCssMatch).not.toMatch(
+        /#C8412D|#E03A2E|#FF3322|200,\s*65,\s*45|255,\s*60|red|orange/i,
+      );
+    } finally {
+      handUI.destroy();
+    }
+  });
 });

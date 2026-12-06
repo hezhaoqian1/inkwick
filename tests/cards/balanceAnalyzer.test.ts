@@ -2156,4 +2156,25 @@ describe('balanceAnalyzer — 蒙特卡洛节奏、乘算曲线与全 40 灯芯�
     expect(evenEntry).toBeDefined();
     expect(oddEntry.liftRatio).toBeCloseTo(evenEntry.liftRatio, 3);
   });
+
+  it('[BUG-SIM-5OAK] 夜市改牌机器人遵循单牌面 6 份上限，20 夜影刻重牌流稳定打出五条且 100% 确定性', () => {
+    const runA = runBuildDifferentiationSuite({
+      runsPerArchetype: 12,
+      nightsPerRun: 20,
+      seed: 'bug-sim-5oak-repro',
+    });
+    const runB = runBuildDifferentiationSuite({
+      runsPerArchetype: 12,
+      nightsPerRun: 20,
+      seed: 'bug-sim-5oak-repro',
+    });
+    expect(runA).toEqual(runB);
+
+    const shadow = runA.archetypes.find((a) => a.id === 'shadow_heavy_rank')!;
+    expect(shadow).toBeDefined();
+    expect(shadow.matureHandDist.five_of_a_kind).toBeGreaterThan(0);
+    expect(
+      shadow.matureHandDist.four_of_a_kind + shadow.matureHandDist.five_of_a_kind,
+    ).toBeGreaterThan(0.03);
+  }, 30_000);
 });

@@ -440,7 +440,7 @@ export class HandUI {
       : '';
 
     // 拆分 previewKey（动态战斗上下文）与 cardsKey（手牌/选中/排序/牌角标），
-    // 空选态在 wicks.length === 0 && !tutorial 时：手牌 >= 2 走轻量 empty_starter（不遍历 deckCards/wicks）算首夜/通用成牌推荐，
+    // 空选态在 wicks.length === 0 && !tutorial 时：手牌 >= 2 走轻量 empty_starter（仅在非满手且 >=4 张时纳入牌库摘要支持超集升级刷新），
     // 仅持有灯芯时才纳入 wickSig 与完整战斗上下文算 buildReady / nearReady
     let wickSig = '';
     if (selectedIndices.length > 0 || (!tutorial && wicks.length > 0)) {
@@ -514,6 +514,9 @@ export class HandUI {
         handSig,
         state.walkerId ?? '',
         state.allHandBaseMultBonus ?? 0,
+        state.hand.length >= 4 && state.hand.length < handLimit
+          ? summarizeDeckElements(state.deckCards)
+          : '',
         state.nightNumber ?? 1,
         state.isBossNight === undefined ? 'auto' : state.isBossNight ? 1 : 0,
         summarizeManualLevels(state.manualLevels),
@@ -920,6 +923,19 @@ export class HandUI {
           );
           sealPill.title = '推荐成牌含主动计分蜡封，已按真实计分优先选入';
           this.previewEl.appendChild(sealPill);
+        }
+        if (buildReady.supersetUpgradeHint) {
+          const upgradePill = createEl(
+            doc,
+            'span',
+            'iw-superset-upgrade-pill',
+            buildReady.supersetUpgradeHint,
+          );
+          upgradePill.title =
+            buildReady.supersetUpgradeTarget === 'five_of_a_kind'
+              ? '手牌未满，可再忍一手等摸第 5 张同点牌直升【五条】，也可立即选牌施放【四条】'
+              : '手牌未满，可再忍一手等摸关键连号同色牌直升【同元素顺子】，也可立即选牌施放【同元素】';
+          this.previewEl.appendChild(upgradePill);
         }
         if (buildReady.recommendedCardIds.length > 0) {
           const selectBtn = createEl(

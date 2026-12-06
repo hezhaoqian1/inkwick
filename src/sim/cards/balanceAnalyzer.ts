@@ -53,6 +53,7 @@ import {
   buyTuneCardRank,
   createInitialShopPlayer,
   getCurrentRerollPrice,
+  MAX_SAME_ELEMENT_RANK_COPIES,
   openNightShop,
   pickCardFromPack,
   pickManualFromPack,
@@ -3826,6 +3827,26 @@ function chooseCombatCastForArchetype(
 
   if (!bestAny) return null;
 
+  const freeSlots = handLimit - hand.length;
+
+  // [BUG-SIM-5OAK] 影刻重牌流手中已握四条、尚未满手（freeSlots >= 2）且牌库该点数总数 >= 8（仍有 >= 4 张待摸）时，
+  // 耐心多看 1–2 张摸牌搏五条（不拖累三条常规节奏，且留有 >= 2 空位防溢出燃尽）
+  if (
+    blueprint.id === 'shadow_heavy_rank' &&
+    freeSlots >= 2 &&
+    bestAny.handType !== 'five_of_a_kind'
+  ) {
+    const handRankCounts: number[] = Array(11).fill(0);
+    for (let i = 0; i < hand.length; i++) {
+      handRankCounts[hand[i]!.rank]! += 1;
+    }
+    for (let r = 1; r <= 10; r++) {
+      if (handRankCounts[r] === 4 && countDeckRankCopies(player.deck, r) >= 8) {
+        return null;
+      }
+    }
+  }
+
   // 1. 若当前手牌已凑出本构筑主力牌型，且其收益具竞争力（或直接就是最高 EV），立即打出！
   if (bestSig && bestSig.ev >= bestAny.ev * 0.82) {
     return bestSig.indices;
@@ -3837,7 +3858,6 @@ function chooseCombatCastForArchetype(
   }
 
   // 3. 若手牌尚未达到上限（freeSlots >= 1），继续蓄力等待下一张摸牌凑主力牌型（不提前拆核打弱牌！）
-  const freeSlots = handLimit - hand.length;
   if (freeSlots >= 1) {
     // 孤烛流只要已有 4+ 张即可打高 EV，不必非等满手；其余构筑若未听牌且仅剩 1 空位也可打高 EV 两对+
     if (blueprint.id === 'ember_high_card_cycle' && hand.length >= 4) {
@@ -3877,6 +3897,27 @@ function chooseCombatCastForArchetype(
     }
   }
   return bestAny.indices;
+}
+
+function countDeckCopies(deck: readonly Card[], element: ElementType, rank: number): number {
+  let count = 0;
+  for (let i = 0; i < deck.length; i++) {
+    const c = deck[i]!;
+    if (c.element === element && c.rank === rank) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function countDeckRankCopies(deck: readonly Card[], rank: number): number {
+  let count = 0;
+  for (let i = 0; i < deck.length; i++) {
+    if (deck[i]!.rank === rank) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 /**
@@ -4017,9 +4058,13 @@ function runShopNightForArchetype(
   // 5. 按构筑执行每夜专属牌组雕琢（染色 / 调点 / 复制 / 焚化 / 封蜡 / 符牌包）
   switch (blueprint.id) {
     case 'frost_flush': {
-      // 染 1 张非霜高点牌 -> 霜
+      // 染 1 张非霜高点牌 -> 霜（避开已达 6 份上限的同元素同点数目标）
       const dyeTarget = player.deck
-        .filter((c) => c.element !== 'frost')
+        .filter(
+          (c) =>
+            c.element !== 'frost' &&
+            countDeckCopies(player.deck, 'frost', c.rank) < MAX_SAME_ELEMENT_RANK_COPIES,
+        )
         .sort((a, b) => b.rank - a.rank)[0];
       if (dyeTarget) {
         const r = buyDyeCardElement(shop, player, dyeTarget.id, 'frost');
@@ -4041,7 +4086,7 @@ function runShopNightForArchetype(
           }
         }
       }
-      // 若有余墨且已找到断桥雪或中后期，开符牌包挑霜牌
+      // 若有余墨且已找到断桥雪或中后期，开符牌包挑未达上限的霜牌
       const packSlot = shop.slots[6];
       if (packSlot && !packSlot.sold && player.inkDrops >= packSlot.price + 20) {
         const openP = buyShelfItem(shop, player, 6, rng, { wickPoolMode: 'full' });
@@ -4051,7 +4096,11 @@ function runShopNightForArchetype(
           let cardGuard = 0;
           while (shop.pendingCardPack && cardGuard < 4) {
             cardGuard += 1;
-            const frostIdx = shop.pendingCardPack.choices.findIndex((c) => c.element === 'frost');
+            const frostIdx = shop.pendingCardPack.choices.findIndex(
+              (c) =>
+                c.element === 'frost' &&
+                countDeckCopies(player.deck, c.element, c.rank) < MAX_SAME_ELEMENT_RANK_COPIES,
+            );
             const res =
               frostIdx !== -1
                 ? pickCardFromPack(shop, player, frostIdx)
@@ -4060,6 +4109,11 @@ function runShopNightForArchetype(
               shop = res.state;
               player = res.player;
             } else {
+              const skipped = skipCardPack(shop, player);
+              if (skipped.ok) {
+                shop = skipped.state;
+                player = skipped.player;
+              }
               break;
             }
           }
@@ -4069,11 +4123,27 @@ function runShopNightForArchetype(
     }
 
     case 'thunder_straight': {
-      // 调点：优先把 2 -> 3 与 9 -> 8 一步收束入 3–8 核心顺子带，其次把 1 -> 2 / 10 -> 9
-      const rank2 = player.deck.find((c) => c.rank === 2);
-      const rank9 = player.deck.find((c) => c.rank === 9);
-      const rank1 = player.deck.find((c) => c.rank === 1);
-      const rank10 = player.deck.find((c) => c.rank === 10);
+      // 调点：优先把 2 -> 3 与 9 -> 8 一步收束入 3–8 核心顺子带，其次把 1 -> 2 / 10 -> 9（避开目标已满 6 份）
+      const rank2 = player.deck.find(
+        (c) =>
+          c.rank === 2 &&
+          countDeckCopies(player.deck, c.element, 3) < MAX_SAME_ELEMENT_RANK_COPIES,
+      );
+      const rank9 = player.deck.find(
+        (c) =>
+          c.rank === 9 &&
+          countDeckCopies(player.deck, c.element, 8) < MAX_SAME_ELEMENT_RANK_COPIES,
+      );
+      const rank1 = player.deck.find(
+        (c) =>
+          c.rank === 1 &&
+          countDeckCopies(player.deck, c.element, 2) < MAX_SAME_ELEMENT_RANK_COPIES,
+      );
+      const rank10 = player.deck.find(
+        (c) =>
+          c.rank === 10 &&
+          countDeckCopies(player.deck, c.element, 9) < MAX_SAME_ELEMENT_RANK_COPIES,
+      );
       if (rank2) {
         const r = buyTuneCardRank(shop, player, rank2.id, 1);
         if (r.ok) {
@@ -4112,11 +4182,15 @@ function runShopNightForArchetype(
           }
         }
       }
-      // 染核心带 3..8 的非雷牌 -> 雷（保障顺子几乎必含雷触发雷门共鸣）
+      // 染核心带 3..8 的非雷牌 -> 雷（保障顺子几乎必含雷触发雷门共鸣，避开已满 6 份目标）
       const thunderCount = player.deck.filter((c) => c.element === 'thunder').length;
       if (thunderCount < 16) {
         const dyeTarget = player.deck.find(
-          (c) => c.element !== 'thunder' && c.rank >= 3 && c.rank <= 8,
+          (c) =>
+            c.element !== 'thunder' &&
+            c.rank >= 3 &&
+            c.rank <= 8 &&
+            countDeckCopies(player.deck, 'thunder', c.rank) < MAX_SAME_ELEMENT_RANK_COPIES,
         );
         if (dyeTarget) {
           const r = buyDyeCardElement(shop, player, dyeTarget.id, 'thunder');
@@ -4130,10 +4204,100 @@ function runShopNightForArchetype(
     }
 
     case 'shadow_heavy_rank': {
-      // 复制核心点 2 或 3 的影牌（堆高三条/葫芦/四条密度，同步吃满暗针+纸面具+影门）
+      // 若 6 号位刷出「重牌符牌包」且余墨充裕，先低价开包挑未满 6 份的核心点 2/3 或最高密度点数牌
+      const packSlot = shop.slots[6];
+      if (
+        packSlot &&
+        !packSlot.sold &&
+        packSlot.category === 'card_pack' &&
+        packSlot.packKind === 'heavy_rank' &&
+        player.inkDrops >= packSlot.price + Math.max(16, reservedInkForLockedCore)
+      ) {
+        const openP = buyShelfItem(shop, player, 6, rng, { wickPoolMode: 'full' });
+        if (openP.ok && openP.state.pendingCardPack) {
+          shop = openP.state;
+          player = openP.player;
+          let cardGuard = 0;
+          while (shop.pendingCardPack && cardGuard < 4) {
+            cardGuard += 1;
+            const choices = shop.pendingCardPack.choices;
+            let bestIdx = -1;
+            let bestScore = -1;
+            for (let ci = 0; ci < choices.length; ci++) {
+              const c = choices[ci]!;
+              if (
+                countDeckCopies(player.deck, c.element, c.rank) >= MAX_SAME_ELEMENT_RANK_COPIES
+              ) {
+                continue;
+              }
+              const rankCount = countDeckRankCopies(player.deck, c.rank);
+              const score =
+                (c.rank === 2 ? 1200 : c.rank === 3 ? 1000 : 0) +
+                rankCount * 20 +
+                (c.element === 'shadow' ? 10 : 0) +
+                (c.seal !== 'none' ? 5 : 0);
+              if (score > bestScore) {
+                bestScore = score;
+                bestIdx = ci;
+              }
+            }
+            const res =
+              bestIdx !== -1
+                ? pickCardFromPack(shop, player, bestIdx)
+                : skipCardPack(shop, player);
+            if (res.ok) {
+              shop = res.state;
+              player = res.player;
+            } else {
+              const skipped = skipCardPack(shop, player);
+              if (skipped.ok) {
+                shop = skipped.state;
+                player = skipped.player;
+              }
+              break;
+            }
+          }
+        }
+      }
+      // 牌组偏厚（> 40 张）时先焚化 1 张高点杂牌（5..10 非影优先），避免只复不删导致牌库膨胀稀释四/五条密度
+      let incineratedThisNight = false;
+      if (player.deck.length > 40) {
+        const incTarget =
+          player.deck.find((c) => c.rank >= 5 && c.element !== 'shadow') ??
+          player.deck.find((c) => c.rank >= 5);
+        if (incTarget) {
+          const r = buyIncinerateCard(shop, player, incTarget.id);
+          if (r.ok) {
+            shop = r.state;
+            player = r.player;
+            incineratedThisNight = true;
+          }
+        }
+      }
+      // 集中复制主重牌点 2（影 2 满 6 份后切其余元素 2，再切影 3 / 其余 3），单牌面均严守 < 6 硬上限
       const dupTarget =
-        player.deck.find((c) => c.element === 'shadow' && (c.rank === 2 || c.rank === 3)) ??
-        player.deck.find((c) => c.rank === 2 || c.rank === 3);
+        player.deck.find(
+          (c) =>
+            c.element === 'shadow' &&
+            c.rank === 2 &&
+            countDeckCopies(player.deck, c.element, c.rank) < MAX_SAME_ELEMENT_RANK_COPIES,
+        ) ??
+        player.deck.find(
+          (c) =>
+            c.rank === 2 &&
+            countDeckCopies(player.deck, c.element, c.rank) < MAX_SAME_ELEMENT_RANK_COPIES,
+        ) ??
+        player.deck.find(
+          (c) =>
+            c.element === 'shadow' &&
+            c.rank === 3 &&
+            countDeckCopies(player.deck, c.element, c.rank) < MAX_SAME_ELEMENT_RANK_COPIES,
+        ) ??
+        player.deck.find(
+          (c) =>
+            c.rank === 3 &&
+            countDeckCopies(player.deck, c.element, c.rank) < MAX_SAME_ELEMENT_RANK_COPIES,
+        );
       if (dupTarget) {
         const r = buyDuplicateCard(shop, player, dupTarget.id, rng);
         if (r.ok) {
@@ -4141,9 +4305,17 @@ function runShopNightForArchetype(
           player = r.player;
         }
       }
-      // 调点：把 1 -> 2 或 4 -> 3，向核心重牌点数汇聚
-      const r1 = player.deck.find((c) => c.rank === 1);
-      const r4 = player.deck.find((c) => c.rank === 4);
+      // 调点：把 1 -> 2 或 4 -> 3，向核心重牌点数汇聚（跳过目标已达 6 份的牌面）
+      const r1 = player.deck.find(
+        (c) =>
+          c.rank === 1 &&
+          countDeckCopies(player.deck, c.element, 2) < MAX_SAME_ELEMENT_RANK_COPIES,
+      );
+      const r4 = player.deck.find(
+        (c) =>
+          c.rank === 4 &&
+          countDeckCopies(player.deck, c.element, 3) < MAX_SAME_ELEMENT_RANK_COPIES,
+      );
       if (r1) {
         const r = buyTuneCardRank(shop, player, r1.id, 1);
         if (r.ok) {
@@ -4157,9 +4329,12 @@ function runShopNightForArchetype(
           player = r.player;
         }
       }
-      // 染核心点 2/3 非影牌 -> 影
+      // 染核心点 2/3 非影牌 -> 影（避开目标已满 6 份）
       const dyeTarget = player.deck.find(
-        (c) => c.element !== 'shadow' && (c.rank === 2 || c.rank === 3),
+        (c) =>
+          c.element !== 'shadow' &&
+          (c.rank === 2 || c.rank === 3) &&
+          countDeckCopies(player.deck, 'shadow', c.rank) < MAX_SAME_ELEMENT_RANK_COPIES,
       );
       if (dyeTarget) {
         const r = buyDyeCardElement(shop, player, dyeTarget.id, 'shadow');
@@ -4168,8 +4343,8 @@ function runShopNightForArchetype(
           player = r.player;
         }
       }
-      // 焚化远离核心点的高点杂牌（5..10 非影优先）
-      if (player.deck.length > 22) {
+      // 若尚未使用本夜焚化且牌库 > 22 张，继续清理远离核心点的高点杂牌（5..10 非影优先）
+      if (!incineratedThisNight && player.deck.length > 22) {
         const incTarget =
           player.deck.find((c) => c.rank >= 5 && c.element !== 'shadow') ??
           player.deck.find((c) => c.rank >= 5);
@@ -4185,12 +4360,14 @@ function runShopNightForArchetype(
     }
 
     case 'ember_frost_fusion': {
-      // 染雷/影牌为烬或霜中较稀缺者，提纯 50/50 烬霜双色牌库
+      // 染雷/影牌为烬或霜中较稀缺者，提纯 50/50 烬霜双色牌库（避开目标已满 6 份）
       const emberCnt = player.deck.filter((c) => c.element === 'ember').length;
       const frostCnt = player.deck.filter((c) => c.element === 'frost').length;
       const targetEl: ElementType = emberCnt <= frostCnt ? 'ember' : 'frost';
       const dyeTarget = player.deck.find(
-        (c) => c.element === 'thunder' || c.element === 'shadow',
+        (c) =>
+          (c.element === 'thunder' || c.element === 'shadow') &&
+          countDeckCopies(player.deck, targetEl, c.rank) < MAX_SAME_ELEMENT_RANK_COPIES,
       );
       if (dyeTarget) {
         const r = buyDyeCardElement(shop, player, dyeTarget.id, targetEl);
@@ -4215,10 +4392,16 @@ function runShopNightForArchetype(
       // 余墨充裕且已装核心并蒂/双响或无锁定核心时，优先调点向 4–8 核心带收敛，并复制中段烬/霜牌增加两对与融合密度
       if (player.inkDrops >= Math.max(36, reservedInkForLockedCore + 22)) {
         const edgeLow = player.deck.find(
-          (c) => (c.element === 'ember' || c.element === 'frost') && (c.rank === 1 || c.rank === 2),
+          (c) =>
+            (c.element === 'ember' || c.element === 'frost') &&
+            (c.rank === 1 || c.rank === 2) &&
+            countDeckCopies(player.deck, c.element, c.rank + 1) < MAX_SAME_ELEMENT_RANK_COPIES,
         );
         const edgeHigh = player.deck.find(
-          (c) => (c.element === 'ember' || c.element === 'frost') && (c.rank === 10 || c.rank === 9),
+          (c) =>
+            (c.element === 'ember' || c.element === 'frost') &&
+            (c.rank === 10 || c.rank === 9) &&
+            countDeckCopies(player.deck, c.element, c.rank - 1) < MAX_SAME_ELEMENT_RANK_COPIES,
         );
         if (edgeLow) {
           const r = buyTuneCardRank(shop, player, edgeLow.id, 1);
@@ -4236,7 +4419,11 @@ function runShopNightForArchetype(
       }
       if (player.inkDrops >= Math.max(40, reservedInkForLockedCore + 24)) {
         const dupTarget = player.deck.find(
-          (c) => c.element === targetEl && c.rank >= 5 && c.rank <= 9,
+          (c) =>
+            c.element === targetEl &&
+            c.rank >= 5 &&
+            c.rank <= 9 &&
+            countDeckCopies(player.deck, c.element, c.rank) < MAX_SAME_ELEMENT_RANK_COPIES,
         );
         if (dupTarget) {
           const r = buyDuplicateCard(shop, player, dupTarget.id, rng);
@@ -4275,9 +4462,14 @@ function runShopNightForArchetype(
           }
         }
       }
-      // 染高点非烬牌 -> 烬（吃满焚书生 2× 筹码与余烬）
+      // 染高点非烬牌 -> 烬（吃满焚书生 2× 筹码与余烬，避开目标已满 6 份）
       const dyeTarget = player.deck
-        .filter((c) => c.element !== 'ember' && c.rank >= 7)
+        .filter(
+          (c) =>
+            c.element !== 'ember' &&
+            c.rank >= 7 &&
+            countDeckCopies(player.deck, 'ember', c.rank) < MAX_SAME_ELEMENT_RANK_COPIES,
+        )
         .sort((a, b) => b.rank - a.rank)[0];
       if (dyeTarget) {
         const r = buyDyeCardElement(shop, player, dyeTarget.id, 'ember');
