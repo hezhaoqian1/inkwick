@@ -639,7 +639,7 @@ describe('M0 Enemy (ink_spirit), Contact Mitigation & Ink Drops', () => {
     simArmorHuge.step(IDLE_INPUT);
     expect(simArmorHuge.getSnapshot().player.hp).toBe(99);
 
-    // 2) Dodge evasion + DODGE_CAP enforcement (even dodge: 1.0 caps at 0.65)
+    // 2) Dodge evasion + DODGE_CAP enforcement (even dodge: 1.0 caps at 0.60 per BALANCE.md §4.1)
     const simDodge = new CombatSim({
       seed: 'dmg-dodge-test',
       startingWeapons: [],
@@ -663,7 +663,7 @@ describe('M0 Enemy (ink_spirit), Contact Mitigation & Ink Drops', () => {
         }
       }
     }
-    expect(DODGE_CAP).toBe(0.65);
+    expect(DODGE_CAP).toBe(0.60);
     expect(dodgedCount + hitCount).toBeGreaterThanOrEqual(40);
     expect(dodgedCount).toBeGreaterThan(0);
     expect(hitCount).toBeGreaterThan(0);
