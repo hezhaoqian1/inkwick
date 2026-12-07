@@ -42,6 +42,8 @@ export interface HudUIState {
   readonly night: number;
   readonly maxNights?: number;
   readonly remainingSeconds: number;
+  /** 终夜墨海合拢加时已持续秒数（> 0 时顶栏切换为「合拢 +Ns」并维持紧急红脉冲） */
+  readonly overtimeSeconds?: number;
   readonly hp: number;
   readonly maxHp: number;
   readonly armor?: number;
@@ -373,12 +375,18 @@ export class HudUI {
       }
 
       if (this.timerEl) {
-        const timerText = formatNightTimer(state.remainingSeconds);
+        const isOvertime =
+          state.overtimeSeconds !== undefined &&
+          Number.isFinite(state.overtimeSeconds) &&
+          state.overtimeSeconds > 0;
+        const timerText = isOvertime
+          ? `合拢 +${Math.max(1, Math.ceil(state.overtimeSeconds!))}s`
+          : formatNightTimer(state.remainingSeconds);
         if (timerText !== this.lastTimerText) {
           this.lastTimerText = timerText;
           this.timerEl.textContent = timerText;
         }
-        const isUrgent = state.remainingSeconds > 0 && state.remainingSeconds <= 10;
+        const isUrgent = isOvertime || (state.remainingSeconds > 0 && state.remainingSeconds <= 10);
         if (isUrgent !== this.lastTimerUrgent) {
           this.lastTimerUrgent = isUrgent;
           this.timerEl.classList.toggle('is-urgent', isUrgent);

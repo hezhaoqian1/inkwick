@@ -3847,7 +3847,7 @@ const INKWICK_UI_CSS = `
   gap: 4px;
   padding-right: 2px;
 }
-#ui-root:has(.iw-onboarding-slip.is-shop.is-visible) .iw-shop-scroll {
+#ui-root:has(.iw-onboarding-slip.is-shop.is-visible:not(.is-shop-docked)) .iw-shop-scroll {
   padding-bottom: 84px;
 }
 

@@ -130,6 +130,45 @@ function summarizeDeckElements(deckCards?: readonly Card[]): string {
   return `${deckCards.length}:${e}/${f}/${t}/${s}:${accSum.toString(36)}:${accXor.toString(36)}`;
 }
 
+const WICK_TELEMETRY_INK_DROPS = 1 << 0;
+const WICK_TELEMETRY_BURNED = 1 << 1;
+const WICK_TELEMETRY_DASHES = 1 << 2;
+const WICK_TELEMETRY_MISSING_HP = 1 << 3;
+const WICK_TELEMETRY_FORMATION_NODES = 1 << 4;
+const WICK_TELEMETRY_FORMATION_ENEMIES = 1 << 5;
+
+function computeWickTelemetryMask(
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+): number {
+  let mask = 0;
+  for (let i = 0; i < wicks.length; i++) {
+    const def = wickCatalog[wicks[i]!.id];
+    const rules = def?.scoringRules;
+    if (!rules) continue;
+    for (let r = 0; r < rules.length; r++) {
+      const rule = rules[r]!;
+      const cond = rule.condition;
+      if (cond) {
+        if (cond.minInkDrops !== undefined) mask |= WICK_TELEMETRY_INK_DROPS;
+        if (cond.minBurnedThisNight !== undefined) mask |= WICK_TELEMETRY_BURNED;
+        if (cond.minDashesRecently !== undefined) mask |= WICK_TELEMETRY_DASHES;
+        if (cond.minFormationNodes !== undefined) mask |= WICK_TELEMETRY_FORMATION_NODES;
+      }
+      const dyn = rule.dynamic;
+      if (dyn) {
+        if (dyn.kind === 'per_ink_drops') mask |= WICK_TELEMETRY_INK_DROPS;
+        else if (dyn.kind === 'per_burned_this_night') mask |= WICK_TELEMETRY_BURNED;
+        else if (dyn.kind === 'per_missing_hp_pct') mask |= WICK_TELEMETRY_MISSING_HP;
+        else if (dyn.kind === 'per_enemies_inside_formation') {
+          mask |= WICK_TELEMETRY_FORMATION_ENEMIES;
+        }
+      }
+    }
+  }
+  return mask;
+}
+
 function formatCardHotkeyLabel(displayIndex: number): string {
   if (displayIndex >= 0 && displayIndex <= 8) return String(displayIndex + 1);
   if (displayIndex === 9) return '0';
@@ -187,8 +226,15 @@ export class HandUI {
   private lastBuildReady: BuildReadyHandCue | null = null;
   private lastBuildNearReady: BuildNearReadyCue | null = null;
   private lastPreviewKey = '';
+  private lastPreviewRenderSig = '';
   private lastCardsKey = '';
   private lastWickCatalog: Readonly<Record<string, WickDefinition>> | null = null;
+  private lastDeckCardsRef: readonly Card[] | undefined = undefined;
+  private lastDeckCardsLen = -1;
+  private lastDeckElementSummary = 'u';
+  private lastTelemetryWickSig = '';
+  private lastTelemetryWickCatalog: Readonly<Record<string, WickDefinition>> | null = null;
+  private lastWickTelemetryMask = 0;
   private rectEpoch = 0;
 
   // 60Hz 热路径 DOM 脏值缓存（仅值变化时写入 DOM）
@@ -435,15 +481,16 @@ export class HandUI {
     const selectedSig = selectedIndices.length === 0 ? '' : selectedIndices.join(',');
 
     const tutorial = state.tutorialGuidance ?? null;
+    const tutorialActive = Boolean(tutorial && !tutorial.completed);
     const tutorialSig = tutorial
       ? `${tutorial.completed ? 1 : 0}:${tutorial.targetHandType ?? 'done'}:${tutorial.pairDone ? 1 : 0}:${tutorial.straightDone ? 1 : 0}:${tutorial.recommendedAction ?? ''}:${tutorial.idleTitle}:${tutorial.idleHint}:${tutorial.recommendedCardIds.join(',')}`
       : '';
 
     // 拆分 previewKey（动态战斗上下文）与 cardsKey（手牌/选中/排序/牌角标），
-    // 空选态在 wicks.length === 0 && !tutorial 时：手牌 >= 2 走轻量 empty_starter（仅在非满手且 >=4 张时纳入牌库摘要支持超集升级刷新），
-    // 仅持有灯芯时才纳入 wickSig 与完整战斗上下文算 buildReady / nearReady
+    // 空选态在 wicks.length === 0 && !tutorialActive 时：手牌 >= 2 走轻量 empty_starter（仅在非满手且 >=4 张时纳入牌库摘要支持超集升级刷新），
+    // 仅持有灯芯时才纳入 wickSig 与按灯芯真实依赖掩码过滤后的动态战斗上下文算 buildReady / nearReady
     let wickSig = '';
-    if (selectedIndices.length > 0 || (!tutorial && wicks.length > 0)) {
+    if (selectedIndices.length > 0 || (!tutorialActive && wicks.length > 0)) {
       for (let i = 0; i < wicks.length; i++) {
         const w = wicks[i]!;
         wickSig += `${i > 0 ? ',' : ''}${w.id}:${w.sect}:${w.stacks}:${w.secondarySect ?? ''}`;
@@ -460,6 +507,28 @@ export class HandUI {
 
     let previewKey: string;
     if (selectedIndices.length > 0) {
+      const telemetryMask = this.getWickTelemetryMask(wickSig, wicks, wickCatalog);
+      const inkKey =
+        (telemetryMask & WICK_TELEMETRY_INK_DROPS) !== 0 ? (state.inkDrops ?? 0) : '';
+      const burnedKey =
+        (telemetryMask & WICK_TELEMETRY_BURNED) !== 0 ? (state.burnedThisNight ?? 0) : '';
+      const dashesKey =
+        (telemetryMask & WICK_TELEMETRY_DASHES) !== 0 ? (state.dashesRecently ?? 0) : '';
+      const missingHpKey =
+        (telemetryMask & WICK_TELEMETRY_MISSING_HP) !== 0
+          ? state.missingHpPct !== undefined && Number.isFinite(state.missingHpPct)
+            ? Math.round(state.missingHpPct * 100)
+            : 0
+          : '';
+      const formationNodesKey =
+        state.walkerId === 'formation_master' ||
+        (telemetryMask & WICK_TELEMETRY_FORMATION_NODES) !== 0
+          ? (state.activeFormationNodes ?? 0)
+          : '';
+      const formationEnemiesKey =
+        (telemetryMask & WICK_TELEMETRY_FORMATION_ENEMIES) !== 0
+          ? (state.enemiesInsideFormation ?? 0)
+          : '';
       previewKey = [
         this.sortMode,
         handLimit,
@@ -467,23 +536,43 @@ export class HandUI {
         selectedSig,
         wickSig,
         state.walkerId ?? '',
-        state.inkDrops ?? 0,
-        state.burnedThisNight ?? 0,
-        state.dashesRecently ?? 0,
-        state.frozenTargetCount ?? 0,
-        state.missingHpPct ?? 0,
+        inkKey,
+        burnedKey,
+        dashesKey,
+        missingHpKey,
         state.allHandBaseMultBonus ?? 0,
-        summarizeDeckElements(state.deckCards),
+        this.getDeckElementSummary(state.deckCards),
         state.nightNumber ?? 1,
         state.isBossNight === undefined ? 'auto' : state.isBossNight ? 1 : 0,
-        state.activeFormationNodes ?? 0,
-        state.enemiesInsideFormation ?? 0,
+        formationNodesKey,
+        formationEnemiesKey,
         summarizeManualLevels(state.manualLevels),
         tutorialSig,
       ].join('|');
-    } else if (tutorialSig) {
+    } else if (tutorialActive) {
       previewKey = `empty|${tutorialSig}`;
     } else if (wicks.length > 0) {
+      const telemetryMask = this.getWickTelemetryMask(wickSig, wicks, wickCatalog);
+      const inkKey =
+        (telemetryMask & WICK_TELEMETRY_INK_DROPS) !== 0 ? (state.inkDrops ?? 0) : '';
+      const burnedKey =
+        (telemetryMask & WICK_TELEMETRY_BURNED) !== 0 ? (state.burnedThisNight ?? 0) : '';
+      const dashesKey =
+        (telemetryMask & WICK_TELEMETRY_DASHES) !== 0 ? (state.dashesRecently ?? 0) : '';
+      const missingHpKey =
+        (telemetryMask & WICK_TELEMETRY_MISSING_HP) !== 0
+          ? state.missingHpPct !== undefined && Number.isFinite(state.missingHpPct)
+            ? Math.round(state.missingHpPct * 100)
+            : 0
+          : '';
+      const formationNodesKey =
+        (telemetryMask & WICK_TELEMETRY_FORMATION_NODES) !== 0
+          ? (state.activeFormationNodes ?? 0)
+          : '';
+      const formationEnemiesKey =
+        (telemetryMask & WICK_TELEMETRY_FORMATION_ENEMIES) !== 0
+          ? (state.enemiesInsideFormation ?? 0)
+          : '';
       previewKey = [
         'empty_build',
         this.sortMode,
@@ -492,18 +581,18 @@ export class HandUI {
         handSig,
         wickSig,
         state.walkerId ?? '',
-        state.inkDrops ?? 0,
-        state.burnedThisNight ?? 0,
-        state.dashesRecently ?? 0,
-        state.frozenTargetCount ?? 0,
-        state.missingHpPct ?? 0,
+        inkKey,
+        burnedKey,
+        dashesKey,
+        missingHpKey,
         state.allHandBaseMultBonus ?? 0,
-        summarizeDeckElements(state.deckCards),
+        this.getDeckElementSummary(state.deckCards),
         state.nightNumber ?? 1,
         state.isBossNight === undefined ? 'auto' : state.isBossNight ? 1 : 0,
-        state.activeFormationNodes ?? 0,
-        state.enemiesInsideFormation ?? 0,
+        formationNodesKey,
+        formationEnemiesKey,
         summarizeManualLevels(state.manualLevels),
+        tutorialSig,
       ].join('|');
     } else if (state.hand.length >= 2) {
       previewKey = [
@@ -515,16 +604,17 @@ export class HandUI {
         state.walkerId ?? '',
         state.allHandBaseMultBonus ?? 0,
         state.hand.length >= 4 && state.hand.length < handLimit
-          ? summarizeDeckElements(state.deckCards)
+          ? this.getDeckElementSummary(state.deckCards)
           : '',
         state.nightNumber ?? 1,
         state.isBossNight === undefined ? 'auto' : state.isBossNight ? 1 : 0,
         summarizeManualLevels(state.manualLevels),
+        tutorialSig,
       ].join('|');
     } else if (burnoutCueMode !== 'none') {
-      previewKey = `empty_burnout|${burnoutCueMode}`;
+      previewKey = `empty_burnout|${burnoutCueMode}|${tutorialSig}`;
     } else {
-      previewKey = 'empty';
+      previewKey = tutorialSig ? `empty|${tutorialSig}` : 'empty';
     }
 
     if (previewKey !== this.lastPreviewKey || wickCatalog !== this.lastWickCatalog) {
@@ -551,7 +641,7 @@ export class HandUI {
       };
       if (selectedIndices.length === 0) {
         this.lastPreview = null;
-        this.lastBuildReady = !tutorial
+        this.lastBuildReady = !tutorialActive
           ? wicks.length > 0
             ? computeBuildReadyHandCue(state.hand, wicks, wickCatalog, undefined, previewCtx)
             : state.hand.length >= 2
@@ -559,7 +649,7 @@ export class HandUI {
               : null
           : null;
         this.lastBuildNearReady =
-          !tutorial && wicks.length > 0 && this.lastBuildReady === null
+          !tutorialActive && wicks.length > 0 && this.lastBuildReady === null
             ? computeBuildNearReadyCue(
                 state.hand,
                 wicks,
@@ -589,15 +679,15 @@ export class HandUI {
     }
 
     const tutorialMatched = Boolean(
-      tutorial &&
-        !tutorial.completed &&
+      tutorialActive &&
+        tutorial &&
         this.lastPreview &&
         ((!tutorial.pairDone && isNight1TutorialPairSatisfied(this.lastPreview.handType)) ||
           (!tutorial.straightDone && isNight1TutorialStraightSatisfied(this.lastPreview.handType))),
     );
     const activeTutorialAction =
+      tutorialActive &&
       tutorial &&
-      !tutorial.completed &&
       !tutorialMatched &&
       tutorial.recommendedCardIds.length > 0
         ? tutorial.recommendedAction
@@ -607,18 +697,18 @@ export class HandUI {
         ? `${activeTutorialAction}:${tutorial.recommendedCardIds.join(',')}`
         : '';
     const buildReadyCardIds =
-      selectedIndices.length === 0 && !tutorial && this.lastBuildReady
+      selectedIndices.length === 0 && !tutorialActive && this.lastBuildReady
         ? this.lastBuildReady.recommendedCardIds
         : selectedIndices.length > 0 &&
-            !tutorial &&
+            !tutorialActive &&
             this.lastPreview?.betterHandHint?.recommendedCardIds
           ? this.lastPreview.betterHandHint.recommendedCardIds
           : undefined;
     const buildHoldCardIds =
-      selectedIndices.length === 0 && !tutorial && !this.lastBuildReady && this.lastBuildNearReady
+      selectedIndices.length === 0 && !tutorialActive && !this.lastBuildReady && this.lastBuildNearReady
         ? this.lastBuildNearReady.holdCardIds
         : selectedIndices.length > 0 &&
-            !tutorial &&
+            !tutorialActive &&
             !this.lastPreview?.betterHandHint &&
             this.lastPreview?.nearReadyHoldCardIds
           ? this.lastPreview.nearReadyHoldCardIds
@@ -832,6 +922,253 @@ export class HandUI {
     }
   }
 
+  private getDeckElementSummary(deckCards?: readonly Card[]): string {
+    if (deckCards === undefined) {
+      this.lastDeckCardsRef = undefined;
+      this.lastDeckCardsLen = -1;
+      this.lastDeckElementSummary = 'u';
+      return 'u';
+    }
+    const len = deckCards.length;
+    if (deckCards === this.lastDeckCardsRef && len === this.lastDeckCardsLen) {
+      return this.lastDeckElementSummary;
+    }
+    const summary = summarizeDeckElements(deckCards);
+    this.lastDeckCardsRef = deckCards;
+    this.lastDeckCardsLen = len;
+    this.lastDeckElementSummary = summary;
+    return summary;
+  }
+
+  private getWickTelemetryMask(
+    wickSig: string,
+    wicks: readonly WickState[],
+    wickCatalog: Readonly<Record<string, WickDefinition>>,
+  ): number {
+    if (wicks.length === 0) {
+      return 0;
+    }
+    if (
+      wickSig === this.lastTelemetryWickSig &&
+      wickCatalog === this.lastTelemetryWickCatalog
+    ) {
+      return this.lastWickTelemetryMask;
+    }
+    const mask = computeWickTelemetryMask(wicks, wickCatalog);
+    this.lastTelemetryWickSig = wickSig;
+    this.lastTelemetryWickCatalog = wickCatalog;
+    this.lastWickTelemetryMask = mask;
+    return mask;
+  }
+
+  private computePreviewRenderSignature(
+    preview: HandPreviewModel | null,
+    tutorial: Night1TutorialGuidance | null,
+    buildReady: BuildReadyHandCue | null,
+    buildNearReady: BuildNearReadyCue | null,
+    burnoutCueMode: 'none' | 'plain' | 'ink_seal',
+  ): string {
+    const isTutorialActive = Boolean(tutorial && !tutorial.completed);
+    if (!preview) {
+      if (isTutorialActive && tutorial) {
+        return [
+          'tut',
+          0,
+          tutorial.idleTitle,
+          tutorial.idleHint,
+          tutorial.pairDone ? 1 : 0,
+          tutorial.straightDone ? 1 : 0,
+        ].join('\x1f');
+      }
+      if (buildReady) {
+        const readyExtraCasts =
+          buildReady.extraCasts !== undefined && buildReady.extraCasts > 0
+            ? buildReady.extraCasts
+            : 0;
+        const readyDisplayScore =
+          readyExtraCasts > 0
+            ? (buildReady.estimatedEffectiveScore ??
+              (buildReady.estimatedScore !== undefined
+                ? buildReady.estimatedScore * (1 + readyExtraCasts)
+                : undefined))
+            : buildReady.estimatedScore;
+        const hasWicks = (this.lastState?.wicks?.length ?? 0) > 0 ? 1 : 0;
+        return [
+          'ready',
+          buildReady.buildBadge,
+          buildReady.readyLabel ?? '',
+          buildReady.handName,
+          buildReady.fusionName ?? '',
+          readyExtraCasts,
+          readyDisplayScore ?? '',
+          buildReady.companionRatioVsSingle ?? '',
+          burnoutCueMode,
+          buildReady.sealHighlightLabel ?? '',
+          buildReady.supersetUpgradeHint ?? '',
+          buildReady.supersetUpgradeTarget ?? '',
+          buildReady.recommendedCardIds.join(','),
+          hasWicks,
+        ].join('\x1f');
+      }
+      if (buildNearReady) {
+        return [
+          'near',
+          buildNearReady.buildBadge,
+          buildNearReady.missingSummary,
+          buildNearReady.cycleHint,
+          buildNearReady.deckOutCount ?? '',
+          buildNearReady.expectedTargetScore ?? '',
+          buildNearReady.payoffRatioVsMash ?? '',
+          buildNearReady.cycleCardIds.join(','),
+        ].join('\x1f');
+      }
+      if (burnoutCueMode !== 'none') {
+        return `burnout\x1f${burnoutCueMode}`;
+      }
+      if (tutorial) {
+        return [
+          'tut',
+          1,
+          tutorial.idleTitle,
+          tutorial.idleHint,
+          tutorial.pairDone ? 1 : 0,
+          tutorial.straightDone ? 1 : 0,
+        ].join('\x1f');
+      }
+      return 'empty';
+    }
+
+    const hint = preview.betterHandHint;
+    const hintSig = hint
+      ? [
+          'hint',
+          hint.handType,
+          hint.handName,
+          hint.isFusion ? 1 : 0,
+          hint.fusionName ?? '',
+          hint.estimatedBestScore ?? '',
+          hint.estimatedBestExtraCasts ?? '',
+          hint.estimatedBestEffectiveScore ?? '',
+          hint.scoreRatioVsCurrent ?? '',
+          hint.powerRatioVsCurrent,
+          hint.sealHighlightLabel ?? '',
+          hint.spellDamageRatio ?? '',
+          hint.estimatedBestEffectiveSpellDamage ?? '',
+          hint.recommendedSpellMultiplier ?? '',
+          hint.recommendedCardIds?.join(',') ?? '',
+          preview.isBuildMismatch ? 1 : 0,
+          preview.buildTargetSummary ?? '',
+          isTutorialActive ? 1 : 0,
+        ].join('\x1e')
+      : !isTutorialActive && preview.breaksNearReadyDraw
+        ? [
+            'break',
+            preview.breaksNearReadyDraw,
+            preview.nearReadyDeckOutCount ?? '',
+            preview.nearReadyPayoffRatioVsMash ?? '',
+            preview.nearReadyExpectedTargetScore ?? '',
+            preview.nearReadyCycleCardIds?.join(',') ?? '',
+          ].join('\x1e')
+        : !isTutorialActive &&
+            !preview.breaksNearReadyDraw &&
+            preview.nearReadyHoldCardIds &&
+            preview.nearReadyHoldCardIds.length > 0
+          ? ['preserve', preview.nearReadyHoldCardIds.length, preview.nearReadyDeckOutCount ?? ''].join(
+              '\x1e',
+            )
+          : '';
+
+    const fp = preview.formationPreview;
+    const fpSig = fp ? `${fp.willDetonate ? 1 : 0}:${fp.badgeText}:${fp.tooltipText}` : '';
+    const spellMods = preview.scoringResult.spellModifiers;
+    const hasThunderSpell =
+      preview.primaryElement === 'thunder' ||
+      preview.fusionType === 'ember_thunder' ||
+      preview.fusionType === 'frost_thunder' ||
+      preview.fusionType === 'thunder_shadow';
+    const usesAoeRadius = doesSpellUseAoeRadius(preview.primaryElement, preview.fusionType);
+    const aoeSig = usesAoeRadius
+      ? spellMods.aoeRadiusMult < 0.999 || spellMods.aoeRadiusMult > 1.001
+        ? String(Number(spellMods.aoeRadiusMult.toFixed(2)))
+        : '1'
+      : '';
+    const walkerChainBonus = this.lastState?.walkerId
+      ? (WALKERS_BY_ID[this.lastState.walkerId]?.thunderChainBonus ?? 0)
+      : 0;
+    const chainSig = hasThunderSpell ? String(spellMods.chainBonus + walkerChainBonus) : '';
+    const tutMatchSig =
+      isTutorialActive && tutorial
+        ? `${tutorial.pairDone ? 1 : 0}:${tutorial.straightDone ? 1 : 0}`
+        : '';
+
+    return [
+      'preview',
+      preview.handType,
+      preview.handName,
+      preview.level,
+      preview.tempLevelBonus ?? 0,
+      preview.inheritedFrom ?? '',
+      preview.ownLevel ?? '',
+      preview.inheritedLevel ?? '',
+      preview.estimatedChips,
+      preview.estimatedMult,
+      preview.estimatedScore,
+      preview.isFusion ? 1 : 0,
+      preview.primaryElement,
+      preview.fusionType ?? '',
+      preview.spellColor,
+      preview.spellSecondaryColor,
+      preview.spellShortEffect,
+      preview.spellLabel,
+      preview.spellCoefficient,
+      preview.buildSynergyLabels.join('｜'),
+      preview.triggeredWickSummary ?? '',
+      preview.handPowerMult,
+      preview.isHandPowerFloored ? 1 : 0,
+      preview.isHandPowerPartialFloor ? 1 : 0,
+      preview.extraCasts,
+      hintSig,
+      fpSig,
+      aoeSig,
+      chainSig,
+      preview.inkSealDiscardCardIds.length,
+      preview.hasGlazeRisk ? 1 : 0,
+      preview.nonScoringCardIds.length,
+      tutMatchSig,
+    ].join('\x1f');
+  }
+
+  private renderTutorialCoachRibbon(doc: Document, tutorial: Night1TutorialGuidance): void {
+    if (!this.previewEl) return;
+    this.previewEl.classList.remove(
+      'is-empty',
+      'is-synergy-hit',
+      'is-mash-warn',
+      'is-build-miss',
+      'is-build-ready',
+      'is-build-near',
+      'is-burnout-warn',
+    );
+    this.previewEl.classList.add('is-tutorial-coach');
+    this.previewEl.classList.toggle('is-tutorial-done', tutorial.completed);
+    this.previewEl.append(
+      createEl(doc, 'span', 'iw-tutorial-title', tutorial.idleTitle),
+      createEl(doc, 'span', 'iw-tutorial-hint', tutorial.idleHint),
+      createEl(
+        doc,
+        'span',
+        `iw-tutorial-step-pill${tutorial.pairDone ? ' is-done' : ''}`,
+        `对子 ${tutorial.pairDone ? '✓' : '○'}`,
+      ),
+      createEl(
+        doc,
+        'span',
+        `iw-tutorial-step-pill${tutorial.straightDone ? ' is-done' : ''}`,
+        `顺子 ${tutorial.straightDone ? '✓' : '○'}`,
+      ),
+    );
+  }
+
   private renderPreview(
     preview: HandPreviewModel | null,
     tutorial: Night1TutorialGuidance | null = null,
@@ -840,38 +1177,24 @@ export class HandUI {
     burnoutCueMode: 'none' | 'plain' | 'ink_seal' = 'none',
   ): void {
     if (!this.previewEl) return;
+    const nextRenderSig = this.computePreviewRenderSignature(
+      preview,
+      tutorial,
+      buildReady,
+      buildNearReady,
+      burnoutCueMode,
+    );
+    if (nextRenderSig === this.lastPreviewRenderSig) {
+      return;
+    }
+    this.lastPreviewRenderSig = nextRenderSig;
+
     const doc = this.previewEl.ownerDocument;
     this.previewEl.replaceChildren();
 
     if (!preview) {
-      if (tutorial) {
-        this.previewEl.classList.remove(
-          'is-empty',
-          'is-synergy-hit',
-          'is-mash-warn',
-          'is-build-miss',
-          'is-build-ready',
-          'is-build-near',
-          'is-burnout-warn',
-        );
-        this.previewEl.classList.add('is-tutorial-coach');
-        this.previewEl.classList.toggle('is-tutorial-done', tutorial.completed);
-        this.previewEl.append(
-          createEl(doc, 'span', 'iw-tutorial-title', tutorial.idleTitle),
-          createEl(doc, 'span', 'iw-tutorial-hint', tutorial.idleHint),
-          createEl(
-            doc,
-            'span',
-            `iw-tutorial-step-pill${tutorial.pairDone ? ' is-done' : ''}`,
-            `对子 ${tutorial.pairDone ? '✓' : '○'}`,
-          ),
-          createEl(
-            doc,
-            'span',
-            `iw-tutorial-step-pill${tutorial.straightDone ? ' is-done' : ''}`,
-            `顺子 ${tutorial.straightDone ? '✓' : '○'}`,
-          ),
-        );
+      if (tutorial && !tutorial.completed) {
+        this.renderTutorialCoachRibbon(doc, tutorial);
         return;
       }
       if (buildReady) {
@@ -1078,6 +1401,10 @@ export class HandUI {
               : '满手再摸牌将燃尽最旧牌入弃牌堆 · 选 1–5 张施放（可搭杂牌伴弃清手）',
           ),
         );
+        return;
+      }
+      if (tutorial) {
+        this.renderTutorialCoachRibbon(doc, tutorial);
         return;
       }
       this.previewEl.classList.add('is-empty');
@@ -1906,8 +2233,15 @@ export class HandUI {
     this.lastBuildReady = null;
     this.lastBuildNearReady = null;
     this.lastPreviewKey = '';
+    this.lastPreviewRenderSig = '';
     this.lastCardsKey = '';
     this.lastWickCatalog = null;
+    this.lastDeckCardsRef = undefined;
+    this.lastDeckCardsLen = -1;
+    this.lastDeckElementSummary = 'u';
+    this.lastTelemetryWickSig = '';
+    this.lastTelemetryWickCatalog = null;
+    this.lastWickTelemetryMask = 0;
     this.rectEpoch = 0;
     this.lastIdleTucked = null;
     this.lastDrawTransform = '';

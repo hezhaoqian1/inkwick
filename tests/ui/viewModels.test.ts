@@ -729,7 +729,7 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
     expect(injectedCss).toContain('.iw-cast-btn-sub {\n  font-size: 9.5px;');
     expect(injectedCss).toContain('white-space: nowrap;');
     expect(injectedCss).toContain(
-      '#ui-root:has(.iw-onboarding-slip.is-shop.is-visible) .iw-shop-scroll {\n  padding-bottom: 84px;\n}',
+      '#ui-root:has(.iw-onboarding-slip.is-shop.is-visible:not(.is-shop-docked)) .iw-shop-scroll {\n  padding-bottom: 84px;\n}',
     );
     expect(injectedCss).not.toMatch(/\d+(vw|vh)\b/i);
 
@@ -4151,10 +4151,10 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
       expect(root.findAllByClass('is-hold')).toHaveLength(3);
       expect(root.findByClass('iw-hand-cards')!.classList.contains('is-idle-tucked')).toBe(false);
 
-      // 完成后：完成态提示条且无「荐」/「留」角标
+      // 完成后：无成牌且未满手时保留温和完成态提示条且无「荐」/「留」角标
       handUI.clearSelection();
       handUI.update({
-        hand: opening5,
+        hand: partial3,
         handLimit: 8,
         drawPileCount: 30,
         discardPileCount: 5,
@@ -12660,6 +12660,422 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
       const lvElMisc4Inherit = ribbon.findAll((el) => el.classList.contains('iw-preview-lv'))[0]!;
       expect(lvElMisc4Inherit.textContent).toBe('Lv.15(承)');
       expect(lvElMisc4Inherit.title).not.toContain('5 杂临时');
+    } finally {
+      handUI.destroy();
+    }
+  });
+
+  it('[U1] HandUI 动态遥测按灯芯真实依赖拼键 + previewEl DOM 稳定保活防吞点击（并反验守财灯/燃灰窑/三才阵芯/损血芯实时刷新）', () => {
+    const mk = (
+      id: string,
+      element: Card['element'],
+      rank: Card['rank'],
+      seal: Card['seal'] = 'none',
+    ): Card => ({ id, element, rank, seal });
+
+    const { root } = createR2Dom();
+    const handUI = new HandUI({ bindGlobalContextMenu: false });
+    handUI.mount(root as unknown as HTMLElement);
+    try {
+      const ribbon = root.findAll((el) => el.classList.contains('iw-preview-ribbon'))[0]!;
+
+      // 1. 常规霜/雷灯芯（不消费 inkDrops / missingHpPct / frozenTargetCount）：
+      //    空选成牌「选中...」按钮节点引用在连续 5 次动态遥测变化期间 100% 保活（零 replaceChildren 吞点击）
+      const frostWicks: readonly WickState[] = [
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      ];
+      const readyFrostHand: readonly Card[] = [
+        mk('u1_f1', 'frost', 2),
+        mk('u1_f2', 'frost', 5),
+        mk('u1_f3', 'frost', 7),
+        mk('u1_f4', 'frost', 9),
+        mk('u1_e3', 'ember', 3),
+        mk('u1_t8', 'thunder', 8),
+      ];
+      const stableDeck: readonly Card[] = [
+        ...readyFrostHand,
+        mk('u1_dk1', 'frost', 4),
+        mk('u1_dk2', 'frost', 10),
+        mk('u1_dk3', 'ember', 6),
+        mk('u1_dk4', 'shadow', 7),
+      ];
+      const baseReadyState = {
+        hand: readyFrostHand,
+        handLimit: 8,
+        drawPileCount: 4,
+        discardPileCount: 0,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+        wicks: frostWicks,
+        deckCards: stableDeck,
+        nightNumber: 6,
+        inkDrops: 10,
+        missingHpPct: 0.01,
+        frozenTargetCount: 0,
+        dashesRecently: 0,
+        burnedThisNight: 0,
+      };
+      handUI.update(baseReadyState);
+      expect(ribbon.classList.contains('is-build-ready')).toBe(true);
+      const selectBtnBefore = ribbon.findAll((el) =>
+        el.classList.contains('iw-build-ready-select-btn'),
+      )[0]!;
+      expect(selectBtnBefore).toBeDefined();
+      expect(selectBtnBefore.textContent).toContain('选中');
+
+      const telemetryTicks = [
+        { inkDrops: 11, missingHpPct: 0.014, frozenTargetCount: 1, dashesRecently: 1, burnedThisNight: 1 },
+        { inkDrops: 15, missingHpPct: 0.019, frozenTargetCount: 2, dashesRecently: 2, burnedThisNight: 2 },
+        { inkDrops: 18, missingHpPct: 0.021, frozenTargetCount: 2, dashesRecently: 1, burnedThisNight: 3 },
+        { inkDrops: 22, missingHpPct: 0.023, frozenTargetCount: 0, dashesRecently: 0, burnedThisNight: 4 },
+        { inkDrops: 27, missingHpPct: 14.8, frozenTargetCount: 3, dashesRecently: 2, burnedThisNight: 5 },
+      ] as const;
+      for (let i = 0; i < telemetryTicks.length; i++) {
+        handUI.update({
+          ...baseReadyState,
+          ...telemetryTicks[i]!,
+          drawProgress: 0.25 + i * 0.1,
+        });
+        const selectBtnAfter = ribbon.findAll((el) =>
+          el.classList.contains('iw-build-ready-select-btn'),
+        )[0]!;
+        expect(selectBtnAfter).toBe(selectBtnBefore);
+      }
+
+      // 2. 空选听牌态「保核过牌」按钮同样在连续 5 次动态遥测变化期间保持同一 DOM 节点引用
+      const nearFrostHand: readonly Card[] = [
+        mk('u1_nf1', 'frost', 2),
+        mk('u1_nf2', 'frost', 5),
+        mk('u1_nf3', 'frost', 9),
+        mk('u1_ne4', 'ember', 4),
+        mk('u1_nt7', 'thunder', 7),
+        mk('u1_ns10', 'shadow', 10),
+      ];
+      const nearDeck: readonly Card[] = [
+        ...nearFrostHand,
+        mk('u1_ndk1', 'frost', 6),
+        mk('u1_ndk2', 'frost', 8),
+        mk('u1_ndk3', 'ember', 3),
+      ];
+      const baseNearState = {
+        hand: nearFrostHand,
+        handLimit: 8,
+        drawPileCount: 3,
+        discardPileCount: 0,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+        wicks: frostWicks,
+        deckCards: nearDeck,
+        nightNumber: 6,
+        inkDrops: 10,
+        missingHpPct: 0.01,
+        frozenTargetCount: 0,
+      };
+      handUI.update(baseNearState);
+      expect(ribbon.classList.contains('is-build-near')).toBe(true);
+      const cycleBtnBefore = ribbon.findAll((el) =>
+        el.classList.contains('iw-hand-cycle-btn'),
+      )[0]!;
+      expect(cycleBtnBefore).toBeDefined();
+      expect(cycleBtnBefore.textContent).toContain('保核过牌');
+
+      for (let i = 0; i < telemetryTicks.length; i++) {
+        handUI.update({
+          ...baseNearState,
+          ...telemetryTicks[i]!,
+          drawProgress: 0.3 + i * 0.1,
+        });
+        const cycleBtnAfter = ribbon.findAll((el) =>
+          el.classList.contains('iw-hand-cycle-btn'),
+        )[0]!;
+        expect(cycleBtnAfter).toBe(cycleBtnBefore);
+      }
+
+      // 3. 选中弱散牌时的「改选...」按钮同样不被无关遥测变化销毁重建
+      handUI.update(baseReadyState);
+      const readyCardNodes = root.findAll((el) => el.classList.contains('iw-card'));
+      readyCardNodes[4]!.click(); // 仅选 u1_e3 单张弱散牌 -> 出现「改选「同元素」」按钮
+      const swapBtnBefore = ribbon.findAll((el) =>
+        el.classList.contains('iw-preview-swap-btn'),
+      )[0]!;
+      expect(swapBtnBefore).toBeDefined();
+      expect(swapBtnBefore.textContent).toContain('改选');
+      for (let i = 0; i < telemetryTicks.length; i++) {
+        handUI.update({
+          ...baseReadyState,
+          ...telemetryTicks[i]!,
+          drawProgress: 0.35 + i * 0.1,
+        });
+        const swapBtnAfter = ribbon.findAll((el) =>
+          el.classList.contains('iw-preview-swap-btn'),
+        )[0]!;
+        expect(swapBtnAfter).toBe(swapBtnBefore);
+      }
+
+      // 4. 反向验证：装「守财灯」wick_miser_lamp（消费 inkDrops）时：
+      //    (a) 同一档位（10 → 15 均 +1 倍）不破坏预览 DOM 引用；
+      //    (b) 跨档位（10 → 100）必须实时刷新预估分数！
+      handUI.clearSelection();
+      const miserHand: readonly Card[] = [
+        mk('u1_m1', 'ember', 6),
+        mk('u1_m2', 'frost', 6),
+        mk('u1_m3', 'thunder', 4),
+      ];
+      const miserWicks: readonly WickState[] = [
+        { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+      ];
+      handUI.update({
+        hand: miserHand,
+        handLimit: 8,
+        drawPileCount: 10,
+        discardPileCount: 0,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+        wicks: miserWicks,
+        inkDrops: 10,
+        nightNumber: 4,
+      });
+      const miserCards = root.findAll((el) => el.classList.contains('iw-card'));
+      miserCards[0]!.click();
+      miserCards[1]!.click();
+      const scoreEl10 = ribbon.findAll((el) => el.classList.contains('iw-approx-score'))[0]!;
+      const score10 = Number(scoreEl10.textContent);
+      expect(score10).toBeGreaterThan(0);
+
+      // 10 → 15 同档位（floor(ink/10) 仍为 1）：分值不变且 DOM 节点保活
+      handUI.update({
+        hand: miserHand,
+        handLimit: 8,
+        drawPileCount: 10,
+        discardPileCount: 0,
+        drawProgress: 0.3,
+        castCooldownRemaining: 0,
+        wicks: miserWicks,
+        inkDrops: 15,
+        nightNumber: 4,
+      });
+      const scoreEl15 = ribbon.findAll((el) => el.classList.contains('iw-approx-score'))[0]!;
+      expect(scoreEl15).toBe(scoreEl10);
+      expect(Number(scoreEl15.textContent)).toBe(score10);
+
+      // 15 → 100 跨档位：必须实时刷新预估分
+      handUI.update({
+        hand: miserHand,
+        handLimit: 8,
+        drawPileCount: 10,
+        discardPileCount: 0,
+        drawProgress: 0.4,
+        castCooldownRemaining: 0,
+        wicks: miserWicks,
+        inkDrops: 100,
+        nightNumber: 4,
+      });
+      const score100 = Number(
+        ribbon.findAll((el) => el.classList.contains('iw-approx-score'))[0]!.textContent,
+      );
+      expect(score100).toBeGreaterThan(score10);
+
+      // 5. 反向验证：自定义 per_missing_hp_pct 灯芯消费 missingHpPct 时实时刷新预估分
+      const bloodWickDef: WickDefinition = {
+        id: 'wick_test_blood_mult',
+        name: '测试血灯',
+        sect: 'shadow',
+        rarity: 'rare',
+        category: 'scaling',
+        price: 20,
+        shortEffect: '每损10%血+2倍',
+        description: '测试用损血倍率灯芯',
+        flavor: '测试',
+        scoringRules: [
+          {
+            phase: 'on_score',
+            dynamic: { kind: 'per_missing_hp_pct', perPct: 10, addMult: 2, max: 20 },
+          },
+        ],
+      };
+      const customCatalog = { ...WICKS_BY_ID, [bloodWickDef.id]: bloodWickDef };
+      const bloodWicks: readonly WickState[] = [
+        { id: bloodWickDef.id, sect: 'shadow', stacks: 0 },
+      ];
+      handUI.update({
+        hand: miserHand,
+        handLimit: 8,
+        drawPileCount: 10,
+        discardPileCount: 0,
+        drawProgress: 0.4,
+        castCooldownRemaining: 0,
+        wicks: bloodWicks,
+        wickCatalog: customCatalog,
+        missingHpPct: 0,
+        nightNumber: 4,
+      });
+      const bloodScore0 = Number(
+        ribbon.findAll((el) => el.classList.contains('iw-approx-score'))[0]!.textContent,
+      );
+      handUI.update({
+        hand: miserHand,
+        handLimit: 8,
+        drawPileCount: 10,
+        discardPileCount: 0,
+        drawProgress: 0.5,
+        castCooldownRemaining: 0,
+        wicks: bloodWicks,
+        wickCatalog: customCatalog,
+        missingHpPct: 50,
+        nightNumber: 4,
+      });
+      const bloodScore50 = Number(
+        ribbon.findAll((el) => el.classList.contains('iw-approx-score'))[0]!.textContent,
+      );
+      expect(bloodScore50).toBeGreaterThan(bloodScore0);
+    } finally {
+      handUI.destroy();
+    }
+  });
+
+  it('[N1-3 CSS] 商店顶部停靠纸条 (.is-shop-docked) 不再在 .iw-shop-scroll 底部白吃 84px 留白', () => {
+    const { doc } = createR2Dom();
+    injectInkwickStyles(doc as unknown as Document);
+    const css = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+    expect(css).toContain(
+      '#ui-root:has(.iw-onboarding-slip.is-shop.is-visible:not(.is-shop-docked)) .iw-shop-scroll {\n  padding-bottom: 84px;\n}',
+    );
+    expect(css).not.toContain(
+      '#ui-root:has(.iw-onboarding-slip.is-shop.is-visible) .iw-shop-scroll',
+    );
+  });
+
+  it('[N1-3 Tutorial] 第一夜教学 completed=true 后不再拦截首夜推荐与 8/8 满手燃尽提示，仅在无成牌且未满手时保留收尾条', () => {
+    const mk = (
+      id: string,
+      element: Card['element'],
+      rank: Card['rank'],
+      seal: Card['seal'] = 'none',
+    ): Card => ({ id, element, rank, seal });
+
+    const { root } = createR2Dom();
+    const handUI = new HandUI({ bindGlobalContextMenu: false });
+    handUI.mount(root as unknown as HTMLElement);
+    try {
+      const ribbon = root.findAll((el) => el.classList.contains('iw-preview-ribbon'))[0]!;
+
+      // A. completed=true + 手牌含对子：让位给「首夜推荐」与一键选中按钮及「契」标
+      const pairHand: readonly Card[] = [
+        mk('n1_p1', 'ember', 6),
+        mk('n1_p2', 'frost', 6),
+        mk('n1_p3', 'thunder', 2),
+        mk('n1_p4', 'shadow', 9),
+      ];
+      const doneGuide = computeNight1TutorialGuidance(pairHand, {
+        pairCast: true,
+        straightCast: true,
+      });
+      expect(doneGuide.completed).toBe(true);
+
+      handUI.update({
+        hand: pairHand,
+        handLimit: 8,
+        drawPileCount: 20,
+        discardPileCount: 4,
+        drawProgress: 0.3,
+        castCooldownRemaining: 0,
+        wicks: [],
+        nightNumber: 1,
+        tutorialGuidance: doneGuide,
+      });
+      expect(ribbon.classList.contains('is-build-ready')).toBe(true);
+      expect(ribbon.classList.contains('is-tutorial-done')).toBe(false);
+      expect(ribbon.allText()).toContain('首夜推荐');
+      expect(ribbon.allText()).toContain('选中「对子」');
+      expect(root.findAll((el) => el.classList.contains('is-build-rec'))).toHaveLength(2);
+
+      // B. completed=true + 8/8 满手无成牌（点数 1,2,4,5,6,8,9,10 且四元素各 2 张）：让位给「满手将燃尽」警告
+      const fullUnmatchedHand: readonly Card[] = [
+        mk('n1_f1', 'ember', 1),
+        mk('n1_f2', 'frost', 2),
+        mk('n1_f3', 'thunder', 4),
+        mk('n1_f4', 'shadow', 5),
+        mk('n1_f5', 'ember', 6),
+        mk('n1_f6', 'frost', 8),
+        mk('n1_f7', 'thunder', 9),
+        mk('n1_f8', 'shadow', 10),
+      ];
+      handUI.update({
+        hand: fullUnmatchedHand,
+        handLimit: 8,
+        drawPileCount: 12,
+        discardPileCount: 2,
+        drawProgress: 0.7,
+        castCooldownRemaining: 0,
+        wicks: [],
+        nightNumber: 1,
+        tutorialGuidance: doneGuide,
+      });
+      expect(ribbon.classList.contains('is-burnout-warn')).toBe(true);
+      expect(ribbon.classList.contains('is-tutorial-done')).toBe(false);
+      expect(ribbon.allText()).toContain('满手将燃尽');
+
+      // 最旧牌带墨封时同样准确显示「满手墨爆」
+      const fullInkHand: readonly Card[] = [
+        mk('n1_f1_ink', 'ember', 1, 'ink_seal'),
+        ...fullUnmatchedHand.slice(1),
+      ];
+      handUI.update({
+        hand: fullInkHand,
+        handLimit: 8,
+        drawPileCount: 12,
+        discardPileCount: 2,
+        drawProgress: 0.8,
+        castCooldownRemaining: 0,
+        wicks: [],
+        nightNumber: 1,
+        tutorialGuidance: doneGuide,
+      });
+      expect(ribbon.classList.contains('is-burnout-warn')).toBe(true);
+      expect(ribbon.allText()).toContain('满手墨爆');
+
+      // C. completed=true + 未满手且无成牌：温和保留「初夜牌型已掌握」收尾提示
+      const idleHighCards: readonly Card[] = [
+        mk('n1_i1', 'ember', 2),
+        mk('n1_i2', 'frost', 5),
+        mk('n1_i3', 'thunder', 9),
+      ];
+      handUI.update({
+        hand: idleHighCards,
+        handLimit: 8,
+        drawPileCount: 20,
+        discardPileCount: 4,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+        wicks: [],
+        nightNumber: 1,
+        tutorialGuidance: doneGuide,
+      });
+      expect(ribbon.classList.contains('is-tutorial-coach')).toBe(true);
+      expect(ribbon.classList.contains('is-tutorial-done')).toBe(true);
+      expect(ribbon.allText()).toContain('初夜牌型已掌握');
+
+      // D. 教学进行中 (completed=false)：仍优先占领提示条，绝不提前露出首夜推荐或燃尽条干扰首夜教学
+      const activeGuide = computeNight1TutorialGuidance(pairHand, {
+        pairCast: false,
+        straightCast: false,
+      });
+      expect(activeGuide.completed).toBe(false);
+      handUI.update({
+        hand: pairHand,
+        handLimit: 8,
+        drawPileCount: 20,
+        discardPileCount: 0,
+        drawProgress: 0.3,
+        castCooldownRemaining: 0,
+        wicks: [],
+        nightNumber: 1,
+        tutorialGuidance: activeGuide,
+      });
+      expect(ribbon.classList.contains('is-tutorial-coach')).toBe(true);
+      expect(ribbon.classList.contains('is-build-ready')).toBe(false);
     } finally {
       handUI.destroy();
     }

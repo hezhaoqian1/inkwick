@@ -3663,4 +3663,179 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       resultUI.destroy();
     }
   });
+
+  it('[U2] HudUI 终夜墨海合拢加时：overtimeSeconds > 0 显示「合拢 +Ns」且保持 .is-urgent 脉冲，非加时态 100% 保持原样', () => {
+    class OvertimeDomEl {
+      id = '';
+      tagName: string;
+      private _className = '';
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      disabled = false;
+      dataset: Record<string, string> = {};
+      children: OvertimeDomEl[] = [];
+      parent: OvertimeDomEl | null = null;
+      ownerDocument: OvertimeDomDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const next = force ?? !set.has(c);
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+      constructor(doc: OvertimeDomDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      appendChild(child: OvertimeDomEl): OvertimeDomEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: OvertimeDomEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: OvertimeDomEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(): void {
+        // noop
+      }
+      removeEventListener(): void {
+        // noop
+      }
+      findAll(pred: (el: OvertimeDomEl) => boolean): OvertimeDomEl[] {
+        const out: OvertimeDomEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+    }
+
+    class OvertimeDomDoc {
+      defaultView = null;
+      head: OvertimeDomEl;
+      private byId = new Map<string, OvertimeDomEl>();
+      constructor() {
+        this.head = new OvertimeDomEl(this, 'head');
+      }
+      getElementById(id: string): OvertimeDomEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): OvertimeDomEl {
+        const el = new OvertimeDomEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new OvertimeDomDoc();
+    const hudRoot = new OvertimeDomEl(doc, 'div');
+    const hud = new HudUI();
+    hud.mount(hudRoot as unknown as HTMLElement);
+    try {
+      const baseState = {
+        night: 20,
+        maxNights: 20,
+        hp: 100,
+        maxHp: 100,
+        dashCharges: 2,
+        inkDrops: 120,
+        walkerId: 'lantern_bearer' as const,
+      };
+      const timerEl = hudRoot.findAll((el) => el.classList.contains('iw-night-timer'))[0]!;
+      expect(timerEl).toBeDefined();
+
+      // 1. 刚进入墨海合拢加时 0.4s：立即显示「合拢 +1s」并维持 .is-urgent 红脉冲（绝不滞留 00:00 或 +0s）
+      hud.update({
+        ...baseState,
+        remainingSeconds: 0,
+        overtimeSeconds: 0.4,
+      });
+      expect(timerEl.textContent).toBe('合拢 +1s');
+      expect(timerEl.classList.contains('is-urgent')).toBe(true);
+
+      // 2. 加时持续至 12.2s：显示「合拢 +13s」并持续维持 .is-urgent 红脉冲
+      hud.update({
+        ...baseState,
+        remainingSeconds: 0,
+        overtimeSeconds: 12.2,
+      });
+      expect(timerEl.textContent).toBe('合拢 +13s');
+      expect(timerEl.classList.contains('is-urgent')).toBe(true);
+
+      // 3. 常规 remainingSeconds: 0（无 overtimeSeconds）：100% 保持原样 00:00 且无 .is-urgent
+      hud.update({
+        ...baseState,
+        remainingSeconds: 0,
+      });
+      expect(timerEl.textContent).toBe('00:00');
+      expect(timerEl.classList.contains('is-urgent')).toBe(false);
+
+      // 4. 非正/非有限 overtimeSeconds（0 / -1 / NaN）：同样按常规非加时态处理
+      for (const invalidOvertime of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+        hud.update({
+          ...baseState,
+          remainingSeconds: 0,
+          overtimeSeconds: invalidOvertime,
+        });
+        expect(timerEl.textContent).toBe('00:00');
+        expect(timerEl.classList.contains('is-urgent')).toBe(false);
+      }
+
+      // 5. 常规最后 10 秒倒计时：保持 00:08 且触发 .is-urgent；常规 >10s 关闭 .is-urgent
+      hud.update({
+        ...baseState,
+        remainingSeconds: 8,
+      });
+      expect(timerEl.textContent).toBe('00:08');
+      expect(timerEl.classList.contains('is-urgent')).toBe(true);
+
+      hud.update({
+        ...baseState,
+        remainingSeconds: 45,
+      });
+      expect(timerEl.textContent).toBe('00:45');
+      expect(timerEl.classList.contains('is-urgent')).toBe(false);
+    } finally {
+      hud.destroy();
+    }
+  });
 });
