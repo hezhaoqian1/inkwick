@@ -560,7 +560,14 @@ export class HandUI {
           : null;
         this.lastBuildNearReady =
           !tutorial && wicks.length > 0 && this.lastBuildReady === null
-            ? computeBuildNearReadyCue(state.hand, wicks, wickCatalog, undefined, state.deckCards)
+            ? computeBuildNearReadyCue(
+                state.hand,
+                wicks,
+                wickCatalog,
+                undefined,
+                state.deckCards,
+                previewCtx,
+              )
             : null;
       } else {
         this.lastBuildReady = null;
@@ -879,9 +886,13 @@ export class HandUI {
           'is-tutorial-done',
         );
         this.previewEl.classList.add('is-build-ready');
-        const readyHandLabel = buildReady.fusionName
-          ? `${buildReady.handName}·${buildReady.fusionName}`
-          : buildReady.handName;
+        const readyHandLabel = buildReady.readyLabel
+          ? buildReady.fusionName
+            ? `${buildReady.readyLabel}·${buildReady.fusionName}`
+            : buildReady.readyLabel
+          : buildReady.fusionName
+            ? `${buildReady.handName}·${buildReady.fusionName}`
+            : buildReady.handName;
         const readyExtraCasts =
           buildReady.extraCasts !== undefined && buildReady.extraCasts > 0
             ? buildReady.extraCasts
@@ -893,11 +904,18 @@ export class HandUI {
                 ? buildReady.estimatedScore * (1 + readyExtraCasts)
                 : undefined))
             : buildReady.estimatedScore;
+        const companionRatioPart =
+          buildReady.companionRatioVsSingle !== undefined &&
+          buildReady.companionRatioVsSingle >= 1.2
+            ? `${formatHintRatio(buildReady.companionRatioVsSingle)}×单甩`
+            : '';
         const scorePart =
           readyDisplayScore !== undefined && readyDisplayScore > 0
             ? readyExtraCasts > 0
-              ? ` ≈ ${readyDisplayScore.toLocaleString('en-US')}（连放×${1 + readyExtraCasts}）`
-              : ` ≈ ${readyDisplayScore.toLocaleString('en-US')}`
+              ? ` ≈ ${readyDisplayScore.toLocaleString('en-US')}（连放×${1 + readyExtraCasts}${companionRatioPart ? `，${companionRatioPart}` : ''}）`
+              : companionRatioPart
+                ? ` ≈ ${readyDisplayScore.toLocaleString('en-US')}（${companionRatioPart}）`
+                : ` ≈ ${readyDisplayScore.toLocaleString('en-US')}`
             : '';
         const burnoutSuffix =
           burnoutCueMode === 'ink_seal'
@@ -980,14 +998,35 @@ export class HandUI {
             `${buildNearReady.missingSummary} · ${buildNearReady.cycleHint}`,
           ),
         );
-        if (buildNearReady.deckOutCount !== undefined && buildNearReady.deckOutCount > 0) {
-          const outsPill = createEl(
-            doc,
-            'span',
-            'iw-hand-outs-pill',
-            `库余 ${buildNearReady.deckOutCount} 张可听`,
-          );
-          outsPill.title = '牌库余张（已扣除当前手牌）中可一步补齐该听牌的余张数';
+        const hasNearPayoff =
+          buildNearReady.payoffRatioVsMash !== undefined &&
+          buildNearReady.payoffRatioVsMash >= 1.5 &&
+          buildNearReady.expectedTargetScore !== undefined;
+        const fmtNearScore = hasNearPayoff
+          ? buildNearReady.expectedTargetScore!.toLocaleString('en-US')
+          : '';
+        const nearRatioStr = hasNearPayoff
+          ? formatHintRatio(buildNearReady.payoffRatioVsMash!)
+          : '';
+        const nearPayoffText = hasNearPayoff
+          ? `听成 ≈ ${fmtNearScore}（${nearRatioStr}×现打）`
+          : '';
+        const hasDeckOuts =
+          buildNearReady.deckOutCount !== undefined && buildNearReady.deckOutCount > 0;
+        if (hasDeckOuts || hasNearPayoff) {
+          const outsText =
+            hasDeckOuts && hasNearPayoff
+              ? `库余 ${buildNearReady.deckOutCount} 张 · ${nearPayoffText}`
+              : hasDeckOuts
+                ? `库余 ${buildNearReady.deckOutCount} 张可听`
+                : nearPayoffText;
+          const outsPill = createEl(doc, 'span', 'iw-hand-outs-pill', outsText);
+          outsPill.title =
+            hasDeckOuts && hasNearPayoff
+              ? `牌库余张（已扣除当前手牌）中可一步补齐该听牌的余张数；听成单发预估 ≈ ${fmtNearScore}（约 ${nearRatioStr}×现打）`
+              : hasDeckOuts
+                ? '牌库余张（已扣除当前手牌）中可一步补齐该听牌的余张数'
+                : `听成单发预估 ≈ ${fmtNearScore}，相对立即出牌约 ${nearRatioStr}×`;
           this.previewEl.appendChild(outsPill);
         }
         if (buildNearReady.cycleCardIds.length > 0) {
@@ -1263,17 +1302,38 @@ export class HandUI {
         this.previewEl.appendChild(swapBtn);
       }
     } else if (!(tutorial && !tutorial.completed) && preview.breaksNearReadyDraw) {
-      const outsSuffix =
-        preview.nearReadyDeckOutCount !== undefined && preview.nearReadyDeckOutCount > 0
-          ? `（库余 ${preview.nearReadyDeckOutCount} 张）`
-          : '';
+      const hasBreakOuts =
+        preview.nearReadyDeckOutCount !== undefined && preview.nearReadyDeckOutCount > 0;
+      const hasBreakPayoff =
+        preview.nearReadyPayoffRatioVsMash !== undefined &&
+        preview.nearReadyPayoffRatioVsMash >= 1.5 &&
+        preview.nearReadyExpectedTargetScore !== undefined;
+      const fmtBreakScore = hasBreakPayoff
+        ? preview.nearReadyExpectedTargetScore!.toLocaleString('en-US')
+        : '';
+      const breakRatioStr = hasBreakPayoff
+        ? formatHintRatio(preview.nearReadyPayoffRatioVsMash!)
+        : '';
+      const breakPayoffPart = hasBreakPayoff
+        ? `听成 ≈ ${fmtBreakScore}（${breakRatioStr}×现打）`
+        : '';
+      const breakSuffix =
+        hasBreakOuts && hasBreakPayoff
+          ? ` · 库余 ${preview.nearReadyDeckOutCount} 张 · ${breakPayoffPart}`
+          : hasBreakOuts
+            ? `（库余 ${preview.nearReadyDeckOutCount} 张）`
+            : hasBreakPayoff
+              ? ` · ${breakPayoffPart}`
+              : '';
       const breakPill = createEl(
         doc,
         'span',
         'iw-preview-break-pill',
-        `⚠ 拆散「${preview.breaksNearReadyDraw}」听牌${outsSuffix}`,
+        `⚠ 拆散「${preview.breaksNearReadyDraw}」听牌${breakSuffix}`,
       );
-      breakPill.title = '当前选牌包含构筑听牌核心牌，打出将拆散大牌；建议改选非核心杂牌过牌';
+      breakPill.title = hasBreakPayoff
+        ? `当前选牌包含构筑听牌核心牌，打出将拆散大牌；听成预估 ≈ ${fmtBreakScore}（约 ${breakRatioStr}×现打），建议改选非核心杂牌过牌`
+        : '当前选牌包含构筑听牌核心牌，打出将拆散大牌；建议改选非核心杂牌过牌';
       this.previewEl.appendChild(breakPill);
       if (preview.nearReadyCycleCardIds && preview.nearReadyCycleCardIds.length > 0) {
         const cycleBtn = createEl(doc, 'button', 'iw-hand-cycle-btn', '改选过牌杂牌');

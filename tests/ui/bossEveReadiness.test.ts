@@ -2034,4 +2034,52 @@ describe('Boss 前夜（N6/N13/N19）高灯阶战力估测与夜市呈现', () =
     expect(est).not.toBeNull();
     expect(est.typicalSpellDamage).toBeGreaterThan(2500);
   });
+
+  it('[FIX-BOSSEVE-3SECT-CLIP] Boss 前夜 5 芯跨 3 门右栏收紧门派条与卖出条高度，确保 720p 首屏 13 项属性末行「手牌上限」完整不裁切', () => {
+    const doc = new MockDomDoc();
+    const root = new MockDomEl(doc, 'div');
+    const shop = new ShopUI();
+    shop.mount(root as unknown as HTMLElement);
+    try {
+      const base = createInitialShopPlayer('frost_wanderer', 180);
+      const threeSectPlayer: ShopPlayerSnapshot = {
+        ...base,
+        wicks: [
+          { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+          { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+          { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
+          { id: 'wick_boss_shears', sect: 'shadow', stacks: 0 },
+          { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
+        ],
+      };
+      const n6State = openNightShop(
+        6,
+        threeSectPlayer,
+        [],
+        new SeededRng('n6-3sect-boss-eve-clip'),
+        { lampTier: 1 },
+      );
+      shop.update(n6State, threeSectPlayer, { showFirstShopGuide: false });
+
+      const backdrop = root.findByClass('iw-shop-backdrop')!;
+      expect(backdrop.classList.contains('has-boss-eve')).toBe(true);
+      expect(root.findAll((el) => el.classList.contains('iw-sect-pill')).length).toBeGreaterThanOrEqual(3);
+      const statLines = root.findAll((el) => el.classList.contains('iw-stat-line'));
+      expect(statLines.length).toBe(13);
+      expect(statLines[statLines.length - 1]!.children[0]?.textContent).toContain('手牌上限');
+
+      const cssText = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      expect(cssText).toMatch(
+        /\.iw-shop-backdrop\.has-boss-eve\s+\.iw-shop-col\s+\.iw-sect-strip\s*\{[^}]*\}/,
+      );
+      expect(cssText).toMatch(
+        /\.iw-shop-backdrop\.has-boss-eve\s+\.iw-shop-col\s+\.iw-sect-pill\s*\{[^}]*\}/,
+      );
+      expect(cssText).toMatch(
+        /\.iw-shop-backdrop\.has-boss-eve\s+\.iw-overview-block\s+\.iw-service-row\s+\.iw-btn-ghost\s*\{[^}]*\}/,
+      );
+    } finally {
+      shop.destroy();
+    }
+  });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { SECTS, WICKS_BY_ID } from '../../src/data';
+import { ELEMENT_META, FUSION_META, SECTS, WICKS_BY_ID } from '../../src/data';
 import {
   MIN_DECK_SIZE_FOR_GLAZE_SHATTER,
   NIGHT1_TUTORIAL_OPENING_CARD_IDS,
@@ -6317,12 +6317,12 @@ describe('UI ViewModels (src/ui/viewModels.ts)', () => {
         mountEl.findAllByClass('iw-card-build-pip').filter((el) => el.classList.contains('is-hold')),
       ).toHaveLength(4);
 
-      // 3. 改点 1 张霜牌（ui_f2）误拆听牌：立即弹「⚠ 拆散「同元素」听牌」
+      // 3. 改点 1 张霜牌（ui_f2）误拆听牌：立即弹「⚠ 拆散「同元素」听牌」并附听成倍差
       overlay.hand.clearSelection();
       mountEl.findAllByClass('iw-card')[0]!.click();
       const breakPill = mountEl.findByClass('iw-preview-break-pill');
       expect(breakPill).not.toBeNull();
-      expect(breakPill!.textContent).toBe('⚠ 拆散「同元素」听牌');
+      expect(breakPill!.textContent).toMatch(/^⚠ 拆散「同元素」听牌 · 听成 ≈ [\d,]+（[\d.]+×现打）$/);
 
       // 4. 凑齐 5 霜空选态：显示真实预估分数，且 allHandBaseMultBonus 变化后预览条实时刷新分数
       overlay.hand.clearSelection();
@@ -8821,13 +8821,13 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
         });
       };
 
-      // 5a. 空选听牌态：显示「库余 6 张可听」(.iw-hand-outs-pill) 与 [data-action="select-cycle-cards"]「保核过牌（2杂）」
+      // 5a. 空选听牌态：显示「库余 6 张 · 听成 ≈ ...（...×现打）」(.iw-hand-outs-pill) 与 [data-action="select-cycle-cards"]「保核过牌（2杂）」
       pushFrostState(frostFullDeck);
       const ribbon = root.findAll((el) => el.classList.contains('iw-preview-ribbon'))[0]!;
       expect(ribbon.classList.contains('is-build-near')).toBe(true);
       const outsPill = ribbon.findAll((el) => el.classList.contains('iw-hand-outs-pill'))[0]!;
       expect(outsPill).toBeDefined();
-      expect(outsPill.textContent).toBe('库余 6 张可听');
+      expect(outsPill.textContent).toMatch(/^库余 6 张 · 听成 ≈ [\d,]+（[\d.]+×现打）$/);
       const idleCycleBtn = ribbon.findAll((el) => el.dataset.action === 'select-cycle-cards')[0]!;
       expect(idleCycleBtn).toBeDefined();
       expect(idleCycleBtn.classList.contains('iw-hand-cycle-btn')).toBe(true);
@@ -8844,7 +8844,7 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
       expect(preservePill.textContent).toBe('✓ 保核过牌 · 留4核等摸');
       expect(ribbon.findAll((el) => el.classList.contains('iw-preview-break-pill'))).toHaveLength(0);
 
-      // 5c. 改选 [frost 7, frost 7] 非构筑对子：弹出「⚠ 拆散「同元素」听牌（库余 6 张）」+「改选过牌杂牌」
+      // 5c. 改选 [frost 7, frost 7] 非构筑对子：弹出「⚠ 拆散「同元素」听牌 · 库余 6 张 · 听成 ≈ ...（...×现打）」+「改选过牌杂牌」
       handUI.clearSelection();
       const cards = root.findAll((el) => el.classList.contains('iw-card'));
       cards[0]!.click();
@@ -8852,7 +8852,9 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
       expect(handUI.getSelectedHandIndices()).toEqual([0, 1]);
       const breakPill = ribbon.findAll((el) => el.classList.contains('iw-preview-break-pill'))[0]!;
       expect(breakPill).toBeDefined();
-      expect(breakPill.textContent).toBe('⚠ 拆散「同元素」听牌（库余 6 张）');
+      expect(breakPill.textContent).toMatch(
+        /^⚠ 拆散「同元素」听牌 · 库余 6 张 · 听成 ≈ [\d,]+（[\d.]+×现打）$/,
+      );
       const escapeCycleBtn = ribbon.findAll((el) => el.dataset.action === 'select-cycle-cards')[0]!;
       expect(escapeCycleBtn).toBeDefined();
       expect(escapeCycleBtn.textContent).toBe('改选过牌杂牌');
@@ -8866,7 +8868,7 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
         ribbon.findAll((el) => el.classList.contains('iw-hand-preserve-pill'))[0]?.textContent,
       ).toBe('✓ 保核过牌 · 留4核等摸');
 
-      // 5d. 牌库余张实时变化：减少 3 张霜牌后 previewKey 自动刷新为「库余 3 张可听」；清零后自动隐去死听条
+      // 5d. 牌库余张实时变化：减少 3 张霜牌后 previewKey 自动刷新为「库余 3 张 · 听成 ≈ ...」；清零后自动隐去死听条
       handUI.clearSelection();
       const smallerFrostDeck = frostFullDeck.filter(
         (c) => c.id !== 'dk_f1' && c.id !== 'dk_f2' && c.id !== 'dk_f4',
@@ -8874,7 +8876,7 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
       pushFrostState(smallerFrostDeck);
       expect(
         ribbon.findAll((el) => el.classList.contains('iw-hand-outs-pill'))[0]?.textContent,
-      ).toBe('库余 3 张可听');
+      ).toMatch(/^库余 3 张 · 听成 ≈ [\d,]+（[\d.]+×现打）$/);
       pushFrostState(deadFrostDeck);
       expect(ribbon.classList.contains('is-build-near')).toBe(false);
       expect(ribbon.classList.contains('is-empty')).toBe(true);
@@ -11128,6 +11130,1233 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
       expect(pillCssMatch).not.toMatch(
         /#C8412D|#E03A2E|#FF3322|200,\s*65,\s*45|255,\s*60|red|orange/i,
       );
+    } finally {
+      handUI.destroy();
+    }
+  });
+
+  it('[BUILD-UX-4] 子功能1：听牌「憋大牌 vs 现打乱按」倍差实算、无副作用向后兼容与 HandUI 听牌条/拆听警告 DOM 渲染', () => {
+    const mk = (
+      id: string,
+      element: Card['element'],
+      rank: Card['rank'],
+      seal: Card['seal'] = 'none',
+    ): Card => ({ id, element, rank, seal });
+
+    const englishEnumRe =
+      /\b(high_card|pair|two_pair|three_of_a_kind|flush|straight|full_house|four_of_a_kind|straight_flush|five_of_a_kind|ember|frost|thunder|shadow|ink_seal|glaze|cinnabar|gold_wax)\b/i;
+
+    // 1. 霜门同素听牌（4霜无对子）：不传 previewCtx 保持向后兼容（3 字段均为 undefined）
+    const frostWicks: readonly WickState[] = [
+      { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+      { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+    ];
+    const frostNoPairHand: readonly Card[] = [
+      mk('ux4_f2', 'frost', 2),
+      mk('ux4_f5', 'frost', 5),
+      mk('ux4_f7', 'frost', 7),
+      mk('ux4_f9', 'frost', 9),
+      mk('ux4_e3', 'ember', 3),
+      mk('ux4_t8', 'thunder', 8),
+    ];
+    const frostDeck: readonly Card[] = [
+      ...frostNoPairHand,
+      mk('ux4_dk_f4', 'frost', 4),
+      mk('ux4_dk_f6', 'frost', 6),
+      mk('ux4_dk_f10', 'frost', 10),
+      mk('ux4_dk_e1', 'ember', 1),
+    ];
+
+    const compatCue = computeBuildNearReadyCue(
+      frostNoPairHand,
+      frostWicks,
+      WICKS_BY_ID,
+      SECTS,
+      frostDeck,
+    )!;
+    expect(compatCue).not.toBeNull();
+    expect(compatCue.deckOutCount).toBe(3);
+    expect(compatCue.expectedTargetScore).toBeUndefined();
+    expect(compatCue.mashReferenceScore).toBeUndefined();
+    expect(compatCue.payoffRatioVsMash).toBeUndefined();
+
+    // 传入 previewCtx（含只读冻结校验确保确定性无副作用）：实算预期单发分与相对现打倍差
+    const frozenHand = Object.freeze(frostNoPairHand.map((c) => Object.freeze({ ...c })));
+    const frozenWicks = Object.freeze(frostWicks.map((w) => Object.freeze({ ...w })));
+    const frozenDeck = Object.freeze(frostDeck.map((c) => Object.freeze({ ...c })));
+    const frozenCtx = Object.freeze({
+      wicks: frozenWicks,
+      deckCards: frozenDeck,
+      nightNumber: 4,
+      manualLevels: Object.freeze({ flush: 1 }),
+    });
+
+    const frostPayoffCue1 = computeBuildNearReadyCue(
+      frozenHand,
+      frozenWicks,
+      WICKS_BY_ID,
+      SECTS,
+      frozenDeck,
+      frozenCtx,
+    )!;
+    const frostPayoffCue2 = computeBuildNearReadyCue(
+      frozenHand,
+      frozenWicks,
+      WICKS_BY_ID,
+      SECTS,
+      frozenDeck,
+      frozenCtx,
+    )!;
+    expect(frostPayoffCue1).toEqual(frostPayoffCue2);
+    expect(frostPayoffCue1.expectedTargetScore).toBeGreaterThan(0);
+    expect(frostPayoffCue1.mashReferenceScore).toBeGreaterThan(0);
+    expect(frostPayoffCue1.expectedTargetScore!).toBeGreaterThan(
+      frostPayoffCue1.mashReferenceScore!,
+    );
+    expect(frostPayoffCue1.payoffRatioVsMash).toBe(
+      Number(
+        (frostPayoffCue1.expectedTargetScore! / frostPayoffCue1.mashReferenceScore!).toFixed(1),
+      ),
+    );
+    expect(frostPayoffCue1.payoffRatioVsMash!).toBeGreaterThanOrEqual(5);
+
+    // 诀谱升级提高预期单发分与倍差
+    const frostLv5Cue = computeBuildNearReadyCue(
+      frostNoPairHand,
+      frostWicks,
+      WICKS_BY_ID,
+      SECTS,
+      frostDeck,
+      { wicks: frostWicks, deckCards: frostDeck, nightNumber: 4, manualLevels: { flush: 5 } },
+    )!;
+    expect(frostLv5Cue.expectedTargetScore!).toBeGreaterThan(frostPayoffCue1.expectedTargetScore!);
+    expect(frostLv5Cue.payoffRatioVsMash!).toBeGreaterThan(frostPayoffCue1.payoffRatioVsMash!);
+
+    // 2. 含非目标小对子时，mashReferenceScore 诚实采用非目标对子分（不虚高夸大倍差）
+    const frostWithPairHand: readonly Card[] = [
+      mk('ux4p_f7a', 'frost', 7),
+      mk('ux4p_f7b', 'frost', 7),
+      mk('ux4p_f3', 'frost', 3),
+      mk('ux4p_f9', 'frost', 9),
+      mk('ux4p_e2', 'ember', 2),
+      mk('ux4p_t5', 'thunder', 5),
+    ];
+    const frostWithPairDeck: readonly Card[] = [
+      ...frostWithPairHand,
+      mk('ux4p_dk_f4', 'frost', 4),
+      mk('ux4p_dk_f6', 'frost', 6),
+    ];
+    const pairPreviewScore = computeHandPreview(frostWithPairHand, [0, 1], {
+      wicks: frostWicks,
+      deckCards: frostWithPairDeck,
+      nightNumber: 4,
+    })!.estimatedScore;
+    const frostWithPairCue = computeBuildNearReadyCue(
+      frostWithPairHand,
+      frostWicks,
+      WICKS_BY_ID,
+      SECTS,
+      frostWithPairDeck,
+      { wicks: frostWicks, deckCards: frostWithPairDeck, nightNumber: 4 },
+    )!;
+    expect(frostWithPairCue.mashReferenceScore).toBe(pairPreviewScore);
+    expect(frostWithPairCue.expectedTargetScore!).toBeGreaterThan(pairPreviewScore);
+    expect(frostWithPairCue.payoffRatioVsMash!).toBeGreaterThanOrEqual(1.5);
+
+    // 3. 惊雷顺子听牌（有 deckCards 与无 deckCards 合成补张两条路径均实算且不夸大成同顺）
+    const thunderWicks: readonly WickState[] = [
+      { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+      { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+    ];
+    const straightNearHand: readonly Card[] = [
+      mk('ux4s_t3', 'thunder', 3),
+      mk('ux4s_f4', 'frost', 4),
+      mk('ux4s_e5', 'ember', 5),
+      mk('ux4s_s6', 'shadow', 6),
+      mk('ux4s_e9', 'ember', 9),
+    ];
+    const straightDeck: readonly Card[] = [
+      ...straightNearHand,
+      mk('ux4s_dk_f2', 'frost', 2),
+      mk('ux4s_dk_t7', 'thunder', 7),
+    ];
+    const straightWithDeckCue = computeBuildNearReadyCue(
+      straightNearHand,
+      thunderWicks,
+      WICKS_BY_ID,
+      SECTS,
+      straightDeck,
+      { wicks: thunderWicks, deckCards: straightDeck, nightNumber: 3 },
+    )!;
+    expect(straightWithDeckCue.targetHandName).toBe('顺子');
+    expect(straightWithDeckCue.deckOutCount).toBe(2);
+    expect(straightWithDeckCue.expectedTargetScore).toBeGreaterThan(0);
+    expect(straightWithDeckCue.payoffRatioVsMash!).toBeGreaterThanOrEqual(1.5);
+
+    const straightNoDeckCue = computeBuildNearReadyCue(
+      straightNearHand,
+      thunderWicks,
+      WICKS_BY_ID,
+      SECTS,
+      undefined,
+      { wicks: thunderWicks, nightNumber: 3 },
+    )!;
+    expect(straightNoDeckCue.deckOutCount).toBeUndefined();
+    expect(straightNoDeckCue.expectedTargetScore).toBeGreaterThan(0);
+    expect(straightNoDeckCue.payoffRatioVsMash!).toBeGreaterThanOrEqual(1.5);
+
+    // 4. 防夸大守卫：当对子等级远高于目标牌型导致 expectedTargetScore <= mashReferenceScore 时，payoffRatioVsMash 为 undefined
+    const invertedCue = computeBuildNearReadyCue(
+      frostWithPairHand,
+      [{ id: 'wick_snow_bridge', sect: 'frost', stacks: 0 }],
+      WICKS_BY_ID,
+      SECTS,
+      frostWithPairDeck,
+      {
+        wicks: [{ id: 'wick_snow_bridge', sect: 'frost', stacks: 0 }],
+        deckCards: frostWithPairDeck,
+        manualLevels: { pair: 20, flush: 1 },
+      },
+    );
+    // 4 霜在断桥雪下已成同素，改用 3 霜含对子测试防夸大
+    expect(invertedCue).toBeNull();
+    const threeFrostWithPairHand: readonly Card[] = [
+      mk('ux4i_f7a', 'frost', 7),
+      mk('ux4i_f7b', 'frost', 7),
+      mk('ux4i_f3', 'frost', 3),
+      mk('ux4i_e2', 'ember', 2),
+      mk('ux4i_t5', 'thunder', 5),
+    ];
+    const threeFrostDeck: readonly Card[] = [
+      ...threeFrostWithPairHand,
+      mk('ux4i_dk_f4', 'frost', 4),
+    ];
+    const noExaggerateCue = computeBuildNearReadyCue(
+      threeFrostWithPairHand,
+      [{ id: 'wick_snow_bridge', sect: 'frost', stacks: 0 }],
+      WICKS_BY_ID,
+      SECTS,
+      threeFrostDeck,
+      {
+        wicks: [{ id: 'wick_snow_bridge', sect: 'frost', stacks: 0 }],
+        deckCards: threeFrostDeck,
+        manualLevels: { pair: 20, flush: 1 },
+      },
+    )!;
+    expect(noExaggerateCue).not.toBeNull();
+    expect(noExaggerateCue.expectedTargetScore!).toBeLessThanOrEqual(
+      noExaggerateCue.mashReferenceScore!,
+    );
+    expect(noExaggerateCue.payoffRatioVsMash).toBeUndefined();
+
+    // 5. HandUI DOM 闭环：有/无 deckCards 听牌条 + 拆听警告均展示纯中文倍差，且零英文枚举与零 innerHTML
+    const { root } = createR2Dom();
+    const handUI = new HandUI({ bindGlobalContextMenu: false });
+    handUI.mount(root as unknown as HTMLElement);
+    try {
+      // 5a. 有 deckCards：.iw-hand-outs-pill 显示「库余 3 张 · 听成 ≈ ...（...×现打）」
+      handUI.update({
+        hand: frostNoPairHand,
+        handLimit: 8,
+        drawPileCount: 4,
+        discardPileCount: 0,
+        drawProgress: 0.3,
+        castCooldownRemaining: 0,
+        wicks: frostWicks,
+        deckCards: frostDeck,
+        nightNumber: 4,
+      });
+      const ribbon = root.findAll((el) => el.classList.contains('iw-preview-ribbon'))[0]!;
+      expect(ribbon.classList.contains('is-build-near')).toBe(true);
+      const outsPillWithDeck = ribbon.findAll((el) => el.classList.contains('iw-hand-outs-pill'))[0]!;
+      expect(outsPillWithDeck).toBeDefined();
+      expect(outsPillWithDeck.textContent).toMatch(/^库余 3 张 · 听成 ≈ [\d,]+（[\d.]+×现打）$/);
+
+      // 点击 1 张霜牌拆听：.iw-preview-break-pill 带出「听成 ≈ ...（...×现打）」与库余张数
+      root.findAll((el) => el.classList.contains('iw-card'))[0]!.click();
+      const breakPillWithDeck = ribbon.findAll((el) =>
+        el.classList.contains('iw-preview-break-pill'),
+      )[0]!;
+      expect(breakPillWithDeck).toBeDefined();
+      expect(breakPillWithDeck.textContent).toContain('⚠ 拆散「同元素」听牌');
+      expect(breakPillWithDeck.textContent).toContain('库余 3 张');
+      expect(breakPillWithDeck.textContent).toMatch(/听成 ≈ [\d,]+（[\d.]+×现打）/);
+      expect(breakPillWithDeck.textContent).not.toMatch(englishEnumRe);
+      expect(breakPillWithDeck.title).not.toMatch(englishEnumRe);
+
+      // 5b. 无 deckCards：听牌条单独用 .iw-hand-outs-pill 显示「听成 ≈ ...（...×现打）」，拆听警报同样带出倍差
+      handUI.clearSelection();
+      handUI.update({
+        hand: straightNearHand,
+        handLimit: 8,
+        drawPileCount: 15,
+        discardPileCount: 0,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+        wicks: thunderWicks,
+        nightNumber: 3,
+      });
+      expect(ribbon.classList.contains('is-build-near')).toBe(true);
+      const outsPillNoDeck = ribbon.findAll((el) => el.classList.contains('iw-hand-outs-pill'))[0]!;
+      expect(outsPillNoDeck).toBeDefined();
+      expect(outsPillNoDeck.textContent).toMatch(/^听成 ≈ [\d,]+（[\d.]+×现打）$/);
+      expect(outsPillNoDeck.textContent).not.toContain('库余');
+
+      root.findAll((el) => el.classList.contains('iw-card'))[0]!.click();
+      const breakPillNoDeck = ribbon.findAll((el) =>
+        el.classList.contains('iw-preview-break-pill'),
+      )[0]!;
+      expect(breakPillNoDeck).toBeDefined();
+      expect(breakPillNoDeck.textContent).toContain('⚠ 拆散「顺子」听牌');
+      expect(breakPillNoDeck.textContent).toMatch(/听成 ≈ [\d,]+（[\d.]+×现打）/);
+
+      // 5c. 倍差 < 1.5（防夸大态）回退纯库余胶囊「库余 1 张可听」与「⚠ 拆散「同元素」听牌（库余 1 张）」
+      handUI.clearSelection();
+      handUI.update({
+        hand: threeFrostWithPairHand,
+        handLimit: 8,
+        drawPileCount: 1,
+        discardPileCount: 0,
+        drawProgress: 0.2,
+        castCooldownRemaining: 0,
+        wicks: [{ id: 'wick_snow_bridge', sect: 'frost', stacks: 0 }],
+        deckCards: threeFrostDeck,
+        manualLevels: { pair: 20, flush: 1 },
+        nightNumber: 3,
+      });
+      const fallbackOutsPill = ribbon.findAll((el) =>
+        el.classList.contains('iw-hand-outs-pill'),
+      )[0]!;
+      expect(fallbackOutsPill.textContent).toBe('库余 1 张可听');
+      root.findAll((el) => el.classList.contains('iw-card'))[0]!.click();
+      const fallbackBreakPill = ribbon.findAll((el) =>
+        el.classList.contains('iw-preview-break-pill'),
+      )[0]!;
+      expect(fallbackBreakPill.textContent).toBe('⚠ 拆散「同元素」听牌（库余 1 张）');
+
+      // 5d. 零动态 innerHTML 与零英文枚举泄漏（同时验证空选听牌条全部节点与拆听胶囊零 innerHTML）
+      expect(breakPillWithDeck.innerHTML).toBe('');
+      expect(breakPillNoDeck.innerHTML).toBe('');
+      expect(outsPillWithDeck.innerHTML).toBe('');
+      expect(outsPillNoDeck.innerHTML).toBe('');
+      expect(ribbon.allText()).not.toMatch(englishEnumRe);
+      handUI.clearSelection();
+      expect(ribbon.findAll(() => true).every((el) => el.innerHTML === '')).toBe(true);
+      expect(ribbon.allText()).not.toMatch(englishEnumRe);
+    } finally {
+      handUI.destroy();
+    }
+  });
+
+  it('[BUILD-UX-4] 子功能2：第 5 流派「孤烛 / 燃灰窑 / 泼墨全收（伴弃大散牌）」战内手牌引导、契标一键选中与前 4 路线零回归', () => {
+    const mk = (
+      id: string,
+      element: Card['element'],
+      rank: Card['rank'],
+      seal: Card['seal'] = 'none',
+    ): Card => ({ id, element, rank, seal });
+
+    const englishEnumRe =
+      /\b(high_card|pair|two_pair|three_of_a_kind|flush|straight|full_house|four_of_a_kind|straight_flush|five_of_a_kind|ember|frost|thunder|shadow|ink_seal|glaze|cinnabar|gold_wax)\b/i;
+
+    // 1. 纯燃灰窑（rules 为空）：从含小对子+墨封+琉璃的手牌精准挑出 5 张真实 high_card 伴弃（留琉璃、塞墨封、胜过单甩与弱对子）
+    const ashKilnWicks: readonly WickState[] = [{ id: 'wick_ash_kiln', sect: 'ember', stacks: 0 }];
+    const ashHand6: readonly Card[] = [
+      mk('ak_e10_cin', 'ember', 10, 'cinnabar'),
+      mk('ak_f9_glaze', 'frost', 9, 'glaze'),
+      mk('ak_s6_ink', 'shadow', 6, 'ink_seal'),
+      mk('ak_t4a', 'thunder', 4),
+      mk('ak_f4b', 'frost', 4),
+      mk('ak_e2', 'ember', 2),
+      mk('ak_s1', 'shadow', 1),
+    ];
+    const ashCtx = { wicks: ashKilnWicks, nightNumber: 3 };
+    const ashCue = computeBuildReadyHandCue(ashHand6, ashKilnWicks, WICKS_BY_ID, SECTS, ashCtx)!;
+    expect(ashCue).not.toBeNull();
+    expect(ashCue.buildBadge).toBe('推伴弃换牌');
+    expect(ashCue.handType).toBe('high_card');
+    expect(ashCue.readyLabel).toBe('满5伴弃');
+    expect(ashCue.recommendedCardIds).toHaveLength(5);
+    expect(ashCue.recommendedCardIds).toContain('ak_e10_cin');
+    expect(ashCue.recommendedCardIds).toContain('ak_s6_ink');
+    expect(ashCue.recommendedCardIds).not.toContain('ak_f9_glaze'); // 不白白把琉璃高牌当杂牌弃掉
+    expect(ashCue.companionRatioVsSingle!).toBeGreaterThan(2);
+
+    const ashPickedCards = ashCue.recommendedCardIds.map(
+      (id) => ashHand6.find((c) => c.id === id)!,
+    );
+    const ashEval = evaluateHand(ashPickedCards);
+    expect(ashEval.handType).toBe('high_card');
+    expect(ashEval.scoringCards.map((c) => c.id)).toEqual(['ak_e10_cin']);
+    expect(ashEval.nonScoringCards.some((c) => c.id === 'ak_s6_ink')).toBe(true);
+
+    const ashSelectedIdx = ashCue.recommendedCardIds.map((id) =>
+      ashHand6.findIndex((c) => c.id === id),
+    );
+    const ashDirectPreview = computeHandPreview(ashHand6, ashSelectedIdx, ashCtx)!;
+    expect(ashCue.estimatedScore).toBe(ashDirectPreview.estimatedScore);
+    expect(ashDirectPreview.betterHandHint).toBeNull();
+
+    // 不传 previewCtx 同样可产出有效伴弃推荐
+    const ashNoCtxCue = computeBuildReadyHandCue(ashHand6, ashKilnWicks)!;
+    expect(ashNoCtxCue).not.toBeNull();
+    expect(ashNoCtxCue.readyLabel).toBe('满5伴弃');
+    expect(ashNoCtxCue.recommendedCardIds).toHaveLength(5);
+
+    // 5 张手牌中含 1 对（仅 4 个不同点数）-> 自动产 4 张真实 high_card「满4伴弃」且严格胜过小对子
+    const ashPairHand5: readonly Card[] = [
+      mk('ak4_e10', 'ember', 10),
+      mk('ak4_s7', 'shadow', 7),
+      mk('ak4_t4a', 'thunder', 4),
+      mk('ak4_f4b', 'frost', 4),
+      mk('ak4_e2', 'ember', 2),
+    ];
+    const ash4Cue = computeBuildReadyHandCue(ashPairHand5, ashKilnWicks, WICKS_BY_ID, SECTS, ashCtx)!;
+    expect(ash4Cue).not.toBeNull();
+    expect(ash4Cue.readyLabel).toBe('满4伴弃');
+    expect(ash4Cue.recommendedCardIds).toHaveLength(4);
+    expect(
+      evaluateHand(ash4Cue.recommendedCardIds.map((id) => ashPairHand5.find((c) => c.id === id)!))
+        .handType,
+    ).toBe('high_card');
+
+    // 手牌不足 4 张时绝不误触发伴弃推荐
+    expect(computeBuildReadyHandCue(ashPairHand5.slice(0, 3), ashKilnWicks)).toBeNull();
+
+    // 2. 孤烛烬门（燃灰窑 + 烙印，2烬共鸣）：智能让朱砂烬 8 领衔计分而非被霜 9 抢走计分位
+    const emberScorchWicks: readonly WickState[] = [
+      { id: 'wick_ash_kiln', sect: 'ember', stacks: 0 },
+      { id: 'wick_scorch_seal', sect: 'ember', stacks: 0 },
+      { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+    ];
+    const leadSelectHand: readonly Card[] = [
+      mk('ls_f9', 'frost', 9),
+      mk('ls_e8_cin', 'ember', 8, 'cinnabar'),
+      mk('ls_t5', 'thunder', 5),
+      mk('ls_s3', 'shadow', 3),
+      mk('ls_f2', 'frost', 2),
+      mk('ls_t1', 'thunder', 1),
+    ];
+    const scorchCtx = { wicks: emberScorchWicks, nightNumber: 4 };
+    const scorchCue = computeBuildReadyHandCue(
+      leadSelectHand,
+      emberScorchWicks,
+      WICKS_BY_ID,
+      SECTS,
+      scorchCtx,
+    )!;
+    expect(scorchCue).not.toBeNull();
+    expect(scorchCue.handType).toBe('high_card');
+    expect(scorchCue.readyLabel).toBe('满5伴弃');
+    expect(scorchCue.recommendedCardIds).toContain('ls_e8_cin');
+    expect(scorchCue.recommendedCardIds).not.toContain('ls_f9'); // 避开霜 9 抢位，让朱砂烬 8 领衔触发 3烬 + 余烬 + 烙印重触发
+
+    // 3. 泼墨全收（rules 为空，allCardsScore = true）：挑出最高分 5 张散牌「满5泼墨散牌」
+    const allInWicks: readonly WickState[] = [{ id: 'wick_all_in_ink', sect: 'misc', stacks: 0 }];
+    const allInHand6: readonly Card[] = [
+      mk('ai_e10_glaze', 'ember', 10, 'glaze'),
+      mk('ai_f8_cin', 'frost', 8, 'cinnabar'),
+      mk('ai_t6', 'thunder', 6),
+      mk('ai_s4a', 'shadow', 4),
+      mk('ai_e4b', 'ember', 4),
+      mk('ai_f2', 'frost', 2),
+    ];
+    const allInCtx = { wicks: allInWicks, nightNumber: 3 };
+    const allInCue = computeBuildReadyHandCue(
+      allInHand6,
+      allInWicks,
+      WICKS_BY_ID,
+      SECTS,
+      allInCtx,
+    )!;
+    expect(allInCue).not.toBeNull();
+    expect(allInCue.buildBadge).toBe('推大散牌');
+    expect(allInCue.handType).toBe('high_card');
+    expect(allInCue.readyLabel).toBe('满5泼墨散牌');
+    expect(allInCue.recommendedCardIds).toHaveLength(5);
+    expect(allInCue.recommendedCardIds).toContain('ai_e10_glaze');
+    expect(allInCue.recommendedCardIds).toContain('ai_f8_cin');
+    expect(allInCue.companionRatioVsSingle!).toBeGreaterThan(2);
+    const allInEval = evaluateHand(
+      allInCue.recommendedCardIds.map((id) => allInHand6.find((c) => c.id === id)!),
+      { allCardsScore: true },
+    );
+    expect(allInEval.handType).toBe('high_card');
+    const allInDirectPreview = computeHandPreview(
+      allInHand6,
+      allInCue.recommendedCardIds.map((id) => allInHand6.findIndex((c) => c.id === id)),
+      allInCtx,
+    )!;
+    expect(allInCue.estimatedScore).toBe(allInDirectPreview.estimatedScore);
+    expect(allInDirectPreview.betterHandHint).toBeNull();
+
+    // 4. 若手牌中弱对子经高等级诀谱反超伴弃散牌，严格抑制不误推伴弃；且 9 张扩手牌路径同样精准挑出 5 张伴弃/泼墨散牌
+    const pairBeatsCompanion = computeBuildReadyHandCue(
+      ashPairHand5,
+      ashKilnWicks,
+      WICKS_BY_ID,
+      SECTS,
+      { wicks: ashKilnWicks, manualLevels: { pair: 40, high_card: 1 } },
+    );
+    expect(pairBeatsCompanion).toBeNull();
+
+    const expandedHand9: readonly Card[] = [
+      mk('ex_e10_cin', 'ember', 10, 'cinnabar'),
+      mk('ex_f9_glaze', 'frost', 9, 'glaze'),
+      mk('ex_s8_ink', 'shadow', 8, 'ink_seal'),
+      mk('ex_t7', 'thunder', 7),
+      mk('ex_f6', 'frost', 6),
+      mk('ex_e4', 'ember', 4),
+      mk('ex_s3', 'shadow', 3),
+      mk('ex_t2', 'thunder', 2),
+      mk('ex_f1', 'frost', 1),
+    ];
+    const ash9Cue = computeBuildReadyHandCue(expandedHand9, ashKilnWicks, WICKS_BY_ID, SECTS, ashCtx)!;
+    expect(ash9Cue).not.toBeNull();
+    expect(ash9Cue.readyLabel).toBe('满5伴弃');
+    expect(ash9Cue.recommendedCardIds).toHaveLength(5);
+    expect(ash9Cue.recommendedCardIds).toContain('ex_e10_cin');
+    expect(ash9Cue.recommendedCardIds).toContain('ex_s8_ink');
+    expect(ash9Cue.recommendedCardIds).not.toContain('ex_f9_glaze');
+    expect(
+      evaluateHand(ash9Cue.recommendedCardIds.map((id) => expandedHand9.find((c) => c.id === id)!))
+        .handType,
+    ).toBe('high_card');
+
+    const allIn9Cue = computeBuildReadyHandCue(
+      expandedHand9,
+      allInWicks,
+      WICKS_BY_ID,
+      SECTS,
+      allInCtx,
+    )!;
+    expect(allIn9Cue).not.toBeNull();
+    expect(allIn9Cue.readyLabel).toBe('满5泼墨散牌');
+    expect(allIn9Cue.recommendedCardIds).toHaveLength(5);
+    expect(allIn9Cue.recommendedCardIds).toContain('ex_e10_cin');
+    expect(allIn9Cue.recommendedCardIds).toContain('ex_f9_glaze');
+    expect(
+      evaluateHand(
+        allIn9Cue.recommendedCardIds.map((id) => expandedHand9.find((c) => c.id === id)!),
+        { allCardsScore: true },
+      ).handType,
+    ).toBe('high_card');
+
+    // 5. HandUI DOM 闭环：燃灰窑 & 泼墨全收均点亮暖金 .is-build-rec + 「契」标 + 相对单甩倍差 + 一键选中无乒乓
+    const { root } = createR2Dom();
+    const onCast = vi.fn();
+    const handUI = new HandUI({ bindGlobalContextMenu: false, onCast });
+    handUI.mount(root as unknown as HTMLElement);
+    try {
+      // 5a. 燃灰窑 满5伴弃
+      handUI.update({
+        hand: ashHand6,
+        handLimit: 8,
+        drawPileCount: 16,
+        discardPileCount: 0,
+        drawProgress: 0.25,
+        castCooldownRemaining: 0,
+        wicks: ashKilnWicks,
+        nightNumber: 3,
+      });
+      const ribbon = root.findAll((el) => el.classList.contains('iw-preview-ribbon'))[0]!;
+      expect(ribbon.classList.contains('is-build-ready')).toBe(true);
+      expect(ribbon.findAll((el) => el.classList.contains('iw-build-ready-badge'))[0]!.textContent).toBe(
+        '推伴弃换牌',
+      );
+      const readyHintText = ribbon.findAll((el) => el.classList.contains('iw-build-ready-hint'))[0]!
+        .textContent;
+      expect(readyHintText).toMatch(/手牌已齐【满5伴弃】\s*≈\s*[\d,]+（[\d.]+×单甩）/);
+
+      const recCards = root.findAll((el) => el.classList.contains('is-build-rec'));
+      expect(recCards).toHaveLength(5);
+      const buildPips = root.findAll((el) => el.classList.contains('iw-card-build-pip'));
+      expect(buildPips).toHaveLength(5);
+      expect(buildPips.every((el) => el.textContent === '契')).toBe(true);
+
+      const selectBtn = ribbon.findAll((el) =>
+        el.classList.contains('iw-build-ready-select-btn'),
+      )[0]!;
+      expect(selectBtn.textContent).toBe('选中「满5伴弃」');
+      selectBtn.click();
+      expect(onCast).not.toHaveBeenCalled();
+      expect(handUI.getSelectedHandIndices()).toHaveLength(5);
+      expect(ribbon.classList.contains('is-synergy-hit')).toBe(true);
+      expect(ribbon.findAll((el) => el.classList.contains('iw-preview-swap-btn'))).toHaveLength(0);
+
+      // 5b. 泼墨全收 满5泼墨散牌
+      handUI.clearSelection();
+      handUI.update({
+        hand: allInHand6,
+        handLimit: 8,
+        drawPileCount: 16,
+        discardPileCount: 0,
+        drawProgress: 0.25,
+        castCooldownRemaining: 0,
+        wicks: allInWicks,
+        nightNumber: 3,
+      });
+      expect(ribbon.classList.contains('is-build-ready')).toBe(true);
+      expect(
+        ribbon.findAll((el) => el.classList.contains('iw-build-ready-hint'))[0]!.textContent,
+      ).toMatch(/手牌已齐【满5泼墨散牌·蒸汽爆】\s*≈\s*[\d,]+（[\d.]+×单甩）/);
+      const allInSelectBtn = ribbon.findAll((el) =>
+        el.classList.contains('iw-build-ready-select-btn'),
+      )[0]!;
+      expect(allInSelectBtn.textContent).toBe('选中「满5泼墨散牌·蒸汽爆」');
+      allInSelectBtn.click();
+      expect(onCast).not.toHaveBeenCalled();
+      expect(handUI.getSelectedHandIndices()).toHaveLength(5);
+      expect(ribbon.classList.contains('is-synergy-hit')).toBe(true);
+
+      // 5c. 零动态 innerHTML、零英文枚举泄漏（验证空选与选牌胶囊均无英文枚举）
+      expect(ribbon.allText()).not.toMatch(englishEnumRe);
+      handUI.clearSelection();
+      expect(ribbon.findAll(() => true).every((el) => el.innerHTML === '')).toBe(true);
+      expect(ribbon.allText()).not.toMatch(englishEnumRe);
+    } finally {
+      handUI.destroy();
+    }
+  });
+
+  it('[FIX-DFS-9HAND] 9 张精确 DFS + 10–12 张启发式双漏判修复：6 霜含四条降档同素、葫芦降档同素与 2+2+1 融合五条（9/10 张全覆盖）', () => {
+    const parseCard = (token: string, idx: number): Card => {
+      const [er, sealRaw] = token.split(':');
+      const elMap: Record<string, Card['element']> = {
+        e: 'ember',
+        f: 'frost',
+        t: 'thunder',
+        s: 'shadow',
+      };
+      return {
+        id: `dfs9_${idx}_${token}`,
+        element: elMap[er![0]!]!,
+        rank: Number(er!.slice(1)) as Card['rank'],
+        seal: (sealRaw ?? 'none') as Card['seal'],
+      };
+    };
+
+    // 1. P1 最小复现：6 霜牌含 4 张 f6，存在合法 5 霜同元素（实算 67,500）
+    const frost5Wicks: WickState[] = [
+      { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+      { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+      { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+      { id: 'wick_celadon_glaze', sect: 'frost', stacks: 0 },
+    ];
+    const frostManuals = { flush: 12 };
+    const frostHand9 = [
+      'f1:none',
+      'f6:ink_seal',
+      't1:none',
+      't10:none',
+      'f6:none',
+      'f6:cinnabar',
+      'f3:none',
+      'f6:none',
+      't6:gold_wax',
+    ].map(parseCard);
+    const frostHand10 = [...frostHand9, parseCard('e2:none', 99)];
+
+    for (const hand of [frostHand9, frostHand10]) {
+      const cue = computeBuildReadyHandCue(hand, frost5Wicks, undefined, undefined, {
+        wicks: frost5Wicks,
+        manualLevels: frostManuals,
+      });
+      expect(cue).not.toBeNull();
+      expect(cue!.handType).toBe('flush');
+      expect(cue!.estimatedScore).toBeGreaterThanOrEqual(67_500);
+    }
+
+    // 1b. 10 张启发式下的「同色葫芦 (3+2) → 5 张同元素」降档
+    const frostFullHouseHand10 = [
+      'f6:cinnabar',
+      'f6:none',
+      'f6:none',
+      'f3:none',
+      'f3:none',
+      'f1:none',
+      't2:none',
+      't4:none',
+      'e5:none',
+      's7:none',
+    ].map(parseCard);
+    const fhDowngradeCue = computeBuildReadyHandCue(
+      frostFullHouseHand10,
+      frost5Wicks,
+      undefined,
+      undefined,
+      { wicks: frost5Wicks, manualLevels: frostManuals },
+    );
+    expect(fhDowngradeCue).not.toBeNull();
+    expect(fhDowngradeCue!.handType).toBe('flush');
+
+    // 2A. P2 最小复现 A（shadow_5oak 2+2+1 融合五条：2×f8 + 2×t8 + 1×e8，显著胜过非融合五条）
+    const shadowWicks: WickState[] = [
+      { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
+      { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+      { id: 'wick_shadow_follow', sect: 'shadow', stacks: 0 },
+      { id: 'wick_boss_shears', sect: 'shadow', stacks: 0 },
+      { id: 'wick_faceless_wick', sect: 'shadow', stacks: 0 },
+    ];
+    const shadowManuals = { three_of_a_kind: 12 };
+    const shadowHand9 = [
+      'f8:none',
+      'e8:none',
+      'e7:none',
+      's8:none',
+      'e2:cinnabar',
+      'e7:none',
+      'f8:none',
+      't8:gold_wax',
+      't8:none',
+    ].map(parseCard);
+    const shadowHand10 = [...shadowHand9, parseCard('s3:none', 100)];
+
+    for (const hand of [shadowHand9, shadowHand10]) {
+      const cue = computeBuildReadyHandCue(hand, shadowWicks, undefined, undefined, {
+        wicks: shadowWicks,
+        manualLevels: shadowManuals,
+      });
+      expect(cue).not.toBeNull();
+      expect(cue!.handType).toBe('five_of_a_kind');
+      const picked = cue!.recommendedCardIds.map((id) => hand.find((c) => c.id === id)!);
+      const preview = computeHandPreview(
+        hand,
+        picked.map((c) => hand.indexOf(c)),
+        { wicks: shadowWicks, manualLevels: shadowManuals },
+      )!;
+      // 必须命中 2×frost + 2×thunder 的融合五条（frost_thunder），而非少 30% 伤的非融合五条
+      expect(preview.fusionType).toBe('frost_thunder');
+      expect(cue!.estimatedScore).toBeGreaterThan(500_000);
+    }
+
+    // 2B. P2 最小复现 B（0 芯 starter 2+2+1 融合琉璃五条：2×e9 + 2×f9 + s9:glaze，实算 12,641 vs 旧 10,210）
+    const starterHand9 = [
+      's6:none',
+      't9:none',
+      'e9:none',
+      's9:glaze',
+      'e9:cinnabar',
+      'e10:none',
+      'f9:cinnabar',
+      't1:gold_wax',
+      'f9:none',
+    ].map(parseCard);
+    const starterHand10 = [...starterHand9, parseCard('t3:none', 101)];
+
+    for (const hand of [starterHand9, starterHand10]) {
+      const cue = computeStarterReadyHandCue(hand, { wicks: [] });
+      expect(cue).not.toBeNull();
+      expect(cue!.handType).toBe('five_of_a_kind');
+      // 牌面分 9,724 × 蒸汽爆融合倍率 1.30 = 12,641（对比旧启发式非融合 10,210）
+      expect(cue!.estimatedScore).toBeGreaterThanOrEqual(9_724);
+      const picked = cue!.recommendedCardIds.map((id) => hand.find((c) => c.id === id)!);
+      expect(picked.some((c) => c.seal === 'glaze')).toBe(true);
+      const preview = computeHandPreview(
+        hand,
+        picked.map((c) => hand.indexOf(c)),
+        { wicks: [] },
+      )!;
+      expect(preview.fusionType).toBe('ember_frost');
+      expect(Math.round(cue!.estimatedScore! * 1.3)).toBeGreaterThanOrEqual(12_641);
+    }
+  });
+
+  it('[RT13-FIX-A] Round 13 牌局组红队审计回归：P1-1 伴弃法伤择优零乒乓 / P1-2 2烬伴弃与两对听牌互斥 / P1-3 听牌基准分与拆听倍差诚实化 / P2-1 余张过滤升档 / P2-3 跳电弧10张降档 / P3-2 泼墨融合名', () => {
+    const mk = (
+      id: string,
+      element: Card['element'],
+      rank: Card['rank'],
+      seal: Card['seal'] = 'none',
+    ): Card => ({ id, element, rank, seal });
+
+    // =========================================================================
+    // [P1-1] 场景 A：纯泼墨全收 [f10, f8, f6, e9, t5, t3] 必直推 2霜2雷1烬「霜雷破」(法伤 3,254)，选中后零乒乓
+    // =========================================================================
+    const allInWicks: readonly WickState[] = [{ id: 'wick_all_in_ink', sect: 'misc', stacks: 0 }];
+    const p11HandA: readonly Card[] = [
+      mk('rt13_a_f10', 'frost', 10),
+      mk('rt13_a_f8', 'frost', 8),
+      mk('rt13_a_f6', 'frost', 6),
+      mk('rt13_a_e9', 'ember', 9),
+      mk('rt13_a_t5', 'thunder', 5),
+      mk('rt13_a_t3', 'thunder', 3),
+    ];
+    const p11CtxA = { wicks: allInWicks, nightNumber: 3 };
+    const p11CueA = computeBuildReadyHandCue(p11HandA, allInWicks, WICKS_BY_ID, SECTS, p11CtxA)!;
+    expect(p11CueA).not.toBeNull();
+    expect(p11CueA.handType).toBe('high_card');
+    expect(p11CueA.readyLabel).toBe('满5泼墨散牌');
+    expect(p11CueA.fusionName).toBe('霜雷破');
+    expect(new Set(p11CueA.recommendedCardIds)).toEqual(
+      new Set(['rt13_a_f10', 'rt13_a_f8', 'rt13_a_e9', 'rt13_a_t5', 'rt13_a_t3']),
+    );
+    const p11PreviewA = computeHandPreview(
+      p11HandA,
+      p11CueA.recommendedCardIds.map((id) => p11HandA.findIndex((c) => c.id === id)),
+      p11CtxA,
+    )!;
+    expect(p11PreviewA.fusionType).toBe('frost_thunder');
+    expect(Math.round(p11PreviewA.estimatedScore * FUSION_META.frost_thunder.spellMultiplier)).toBe(
+      3254,
+    );
+    expect(p11PreviewA.betterHandHint).toBeNull();
+
+    // [P1-1] 场景 B：手牌存在法伤更高但牌面分略低的融合两对时，燃灰窑伴弃必须退让，绝不倒劝后被反手改选
+    const ashOnlyWicks: readonly WickState[] = [{ id: 'wick_ash_kiln', sect: 'ember', stacks: 0 }];
+    const p11HandB: readonly Card[] = [
+      mk('rt13_b_f10', 'frost', 10),
+      mk('rt13_b_t10', 'thunder', 10),
+      mk('rt13_b_f9', 'frost', 9),
+      mk('rt13_b_t9', 'thunder', 9),
+      mk('rt13_b_s6', 'shadow', 6),
+      mk('rt13_b_e4', 'ember', 4),
+      mk('rt13_b_s2', 'shadow', 2),
+    ];
+    const p11CtxB = {
+      wicks: ashOnlyWicks,
+      nightNumber: 4,
+      manualLevels: { two_pair: 8, high_card: 1 },
+    };
+    const p11FusionTwoPairPreview = computeHandPreview(p11HandB, [0, 1, 2, 3], p11CtxB)!;
+    const p11CompanionPreview = computeHandPreview(p11HandB, [1, 2, 4, 5, 6], p11CtxB)!;
+    expect(p11FusionTwoPairPreview.handType).toBe('two_pair');
+    expect(p11FusionTwoPairPreview.fusionType).toBe('frost_thunder');
+    expect(p11CompanionPreview.handType).toBe('high_card');
+    // 确认该场景精确命中「融合两对牌面分 < 伴弃牌面分，但融合两对法伤 > 伴弃法伤」边界
+    expect(p11FusionTwoPairPreview.estimatedScore).toBeLessThan(p11CompanionPreview.estimatedScore);
+    expect(
+      Math.round(
+        p11FusionTwoPairPreview.estimatedScore * FUSION_META.frost_thunder.spellMultiplier,
+      ),
+    ).toBeGreaterThan(
+      Math.round(p11CompanionPreview.estimatedScore * ELEMENT_META.thunder.spellMultiplier),
+    );
+    expect(
+      computeBuildReadyHandCue(p11HandB, ashOnlyWicks, WICKS_BY_ID, SECTS, p11CtxB),
+    ).toBeNull();
+
+    // =========================================================================
+    // [P1-2 & P1-4] 2 烬伴弃流 vs 纯 2 烬两对听牌优先级仲裁（零互搏 + 烙印不误判伴弃核心）
+    // =========================================================================
+    const emberAshWicks: readonly WickState[] = [
+      { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+      { id: 'wick_ash_kiln', sect: 'ember', stacks: 0 },
+    ];
+    const p12Hand: readonly Card[] = [
+      mk('rt13_p12_e10', 'ember', 10),
+      mk('rt13_p12_f7', 'frost', 7),
+      mk('rt13_p12_t7', 'thunder', 7),
+      mk('rt13_p12_s5', 'shadow', 5),
+      mk('rt13_p12_f3', 'frost', 3),
+      mk('rt13_p12_e1', 'ember', 1),
+    ];
+    const p12Deck: readonly Card[] = [
+      ...p12Hand,
+      mk('rt13_p12_dk_f10', 'frost', 10),
+      mk('rt13_p12_dk_e10', 'ember', 10),
+    ];
+    const p12AshCtx = { wicks: emberAshWicks, deckCards: p12Deck, nightNumber: 3 };
+    const p12AshReady = computeBuildReadyHandCue(
+      p12Hand,
+      emberAshWicks,
+      WICKS_BY_ID,
+      SECTS,
+      p12AshCtx,
+    )!;
+    expect(p12AshReady).not.toBeNull();
+    expect(p12AshReady.readyLabel).toBe('满5伴弃');
+    expect(p12AshReady.recommendedCardIds).toHaveLength(5);
+    // 同一手牌绝不同时产出两对听牌
+    expect(
+      computeBuildNearReadyCue(p12Hand, emberAshWicks, WICKS_BY_ID, SECTS, p12Deck, p12AshCtx),
+    ).toBeNull();
+    // 依次手动点选第 1 张、前 2 张、全部 5 张「契」牌，绝不弹出拆散「两对」听牌
+    const p12RecIndices = p12AshReady.recommendedCardIds.map((id) =>
+      p12Hand.findIndex((c) => c.id === id),
+    );
+    const p12Click1 = computeHandPreview(p12Hand, [p12RecIndices[0]!], p12AshCtx)!;
+    const p12Click2 = computeHandPreview(
+      p12Hand,
+      [p12RecIndices[0]!, p12RecIndices[1]!],
+      p12AshCtx,
+    )!;
+    const p12Click5 = computeHandPreview(p12Hand, p12RecIndices, p12AshCtx)!;
+    expect(p12Click1.breaksNearReadyDraw).toBeNull();
+    expect(p12Click2.breaksNearReadyDraw).toBeNull();
+    expect(p12Click5.breaksNearReadyDraw).toBeNull();
+    expect(p12Click5.betterHandHint).toBeNull();
+
+    // 纯 2 烬（含烙印 wick_scorch_seal，非伴弃核心芯）：两对听牌生效时，伴弃必须退让
+    const scorchProfile = deriveBuildTargetProfile([
+      { id: 'wick_scorch_seal', sect: 'ember', stacks: 0 },
+    ]);
+    expect(scorchProfile?.prefersCompanionDiscard ?? false).toBe(false);
+    const pureTwoEmberWicks: readonly WickState[] = [
+      { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+      { id: 'wick_scorch_seal', sect: 'ember', stacks: 0 },
+    ];
+    const p12PureCtx = { wicks: pureTwoEmberWicks, deckCards: p12Deck, nightNumber: 3 };
+    const p12PureNear = computeBuildNearReadyCue(
+      p12Hand,
+      pureTwoEmberWicks,
+      WICKS_BY_ID,
+      SECTS,
+      p12Deck,
+      p12PureCtx,
+    )!;
+    expect(p12PureNear).not.toBeNull();
+    expect(p12PureNear.targetHandName).toBe('两对');
+    expect(
+      computeBuildReadyHandCue(p12Hand, pureTwoEmberWicks, WICKS_BY_ID, SECTS, p12PureCtx),
+    ).toBeNull();
+
+    // 混搭两对/重牌专精芯（双响 / 影随）时：两对听牌保留优先级，伴弃退让，绝不与两对听牌同时产出
+    for (const specialistId of ['wick_double_echo', 'wick_shadow_follow'] as const) {
+      const hybridWicks: readonly WickState[] = [
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+        { id: 'wick_ash_kiln', sect: 'ember', stacks: 0 },
+        {
+          id: specialistId,
+          sect: specialistId === 'wick_double_echo' ? 'misc' : 'shadow',
+          stacks: 0,
+        },
+      ];
+      const hybridCtx = { wicks: hybridWicks, deckCards: p12Deck, nightNumber: 4 };
+      const hybridNear = computeBuildNearReadyCue(
+        p12Hand,
+        hybridWicks,
+        WICKS_BY_ID,
+        SECTS,
+        p12Deck,
+        hybridCtx,
+      );
+      expect(hybridNear).not.toBeNull();
+      expect(hybridNear!.targetHandName).toBe('两对');
+      expect(
+        computeBuildReadyHandCue(p12Hand, hybridWicks, WICKS_BY_ID, SECTS, hybridCtx),
+      ).toBeNull();
+    }
+
+    // =========================================================================
+    // [P1-3] 听牌基准分覆盖两对/三条/泼墨散牌 + 拆听栏倍差严格与左侧现打分一致
+    // =========================================================================
+    // 3A. 2 影 [s8, e8, s5, e5, t2] 葫芦听牌基准分取两对（而非单对）
+    const twoShadowWicks: readonly WickState[] = [
+      { id: 'wick_night_walker', sect: 'shadow', stacks: 0 },
+      { id: 'wick_shadow_follow', sect: 'shadow', stacks: 0 },
+    ];
+    const shadowFhHand: readonly Card[] = [
+      mk('rt13_sh_s8', 'shadow', 8),
+      mk('rt13_sh_e8', 'ember', 8),
+      mk('rt13_sh_s5', 'shadow', 5),
+      mk('rt13_sh_e5', 'ember', 5),
+      mk('rt13_sh_t2', 'thunder', 2),
+    ];
+    const shadowFhDeck: readonly Card[] = [
+      ...shadowFhHand,
+      mk('rt13_sh_dk_f8', 'frost', 8),
+      mk('rt13_sh_dk_t5', 'thunder', 5),
+    ];
+    const shadowFhCtx = { wicks: twoShadowWicks, deckCards: shadowFhDeck, nightNumber: 3 };
+    const shadowFhCue = computeBuildNearReadyCue(
+      shadowFhHand,
+      twoShadowWicks,
+      WICKS_BY_ID,
+      SECTS,
+      shadowFhDeck,
+      shadowFhCtx,
+    )!;
+    const shadowTwoPairScore = computeHandPreview(shadowFhHand, [0, 1, 2, 3], shadowFhCtx)!
+      .estimatedScore;
+    const shadowPairScore = computeHandPreview(shadowFhHand, [0, 1], shadowFhCtx)!.estimatedScore;
+    expect(shadowTwoPairScore).toBeGreaterThan(shadowPairScore);
+    expect(shadowFhCue.targetHandName).toBe('葫芦');
+    expect(shadowFhCue.mashReferenceScore).toBe(shadowTwoPairScore);
+
+    // 3B. 2 霜 [f8, f8, f8, f2, e5, t3] 选三条拆同素听牌：基准取三条分且拆听倍差严格按 expected / tripleScore
+    const twoFrostWicks: readonly WickState[] = [
+      { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+    ];
+    const frostTripleHand: readonly Card[] = [
+      mk('rt13_ft_f8a', 'frost', 8),
+      mk('rt13_ft_f8b', 'frost', 8),
+      mk('rt13_ft_f8c', 'frost', 8),
+      mk('rt13_ft_f2', 'frost', 2),
+      mk('rt13_ft_e5', 'ember', 5),
+      mk('rt13_ft_t3', 'thunder', 3),
+    ];
+    const frostTripleDeck: readonly Card[] = [
+      ...frostTripleHand,
+      mk('rt13_ft_dk_f4', 'frost', 4),
+      mk('rt13_ft_dk_f9', 'frost', 9),
+    ];
+    const frostTripleCtx = {
+      wicks: twoFrostWicks,
+      deckCards: frostTripleDeck,
+      nightNumber: 4,
+      manualLevels: { flush: 4, three_of_a_kind: 1 },
+    };
+    const frostTripleNear = computeBuildNearReadyCue(
+      frostTripleHand,
+      twoFrostWicks,
+      WICKS_BY_ID,
+      SECTS,
+      frostTripleDeck,
+      frostTripleCtx,
+    )!;
+    const tripleBreakPreview = computeHandPreview(frostTripleHand, [0, 1, 2], frostTripleCtx)!;
+    const pairScoreOnly = computeHandPreview(frostTripleHand, [0, 1], frostTripleCtx)!
+      .estimatedScore;
+    expect(tripleBreakPreview.handType).toBe('three_of_a_kind');
+    expect(tripleBreakPreview.estimatedScore).toBeGreaterThan(pairScoreOnly);
+    expect(frostTripleNear.mashReferenceScore).toBe(tripleBreakPreview.estimatedScore);
+    expect(tripleBreakPreview.breaksNearReadyDraw).toBe('同元素');
+    expect(tripleBreakPreview.nearReadyPayoffRatioVsMash).toBe(
+      Number(
+        (frostTripleNear.expectedTargetScore! / tripleBreakPreview.estimatedScore).toFixed(1),
+      ),
+    );
+    // 若三条 Lv.4 反超 Lv.1 同素，严禁显示虚假 ×现打
+    const invertedFrostCtx = {
+      wicks: twoFrostWicks,
+      deckCards: frostTripleDeck,
+      nightNumber: 4,
+      manualLevels: { three_of_a_kind: 4, flush: 1 },
+    };
+    const invertedBreakPreview = computeHandPreview(
+      frostTripleHand,
+      [0, 1, 2],
+      invertedFrostCtx,
+    )!;
+    expect(invertedBreakPreview.breaksNearReadyDraw).toBe('同元素');
+    expect(invertedBreakPreview.estimatedScore).toBeGreaterThanOrEqual(
+      invertedBreakPreview.nearReadyExpectedTargetScore!,
+    );
+    expect(invertedBreakPreview.nearReadyPayoffRatioVsMash).toBeUndefined();
+
+    // 3C. 泼墨全收 + 2 霜同素听牌：基准分计入 5 张泼墨散牌，不虚报 80×
+    const allInFrostWicks: readonly WickState[] = [
+      { id: 'wick_all_in_ink', sect: 'misc', stacks: 0 },
+      { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+    ];
+    const allInFrostHand: readonly Card[] = [
+      mk('rt13_af_f10', 'frost', 10),
+      mk('rt13_af_f8', 'frost', 8),
+      mk('rt13_af_f6', 'frost', 6),
+      mk('rt13_af_f2', 'frost', 2),
+      mk('rt13_af_e9', 'ember', 9),
+      mk('rt13_af_t5', 'thunder', 5),
+    ];
+    const allInFrostDeck: readonly Card[] = [
+      ...allInFrostHand,
+      mk('rt13_af_dk_f4', 'frost', 4),
+      mk('rt13_af_dk_f7', 'frost', 7),
+    ];
+    const allInFrostCtx = {
+      wicks: allInFrostWicks,
+      deckCards: allInFrostDeck,
+      nightNumber: 4,
+      manualLevels: { flush: 5 },
+    };
+    const allInFrostNear = computeBuildNearReadyCue(
+      allInFrostHand,
+      allInFrostWicks,
+      WICKS_BY_ID,
+      SECTS,
+      allInFrostDeck,
+      allInFrostCtx,
+    )!;
+    const allInFiveScore = computeHandPreview(allInFrostHand, [0, 1, 2, 3, 4], allInFrostCtx)!
+      .estimatedScore;
+    expect(allInFrostNear.targetHandName).toBe('同元素');
+    expect(allInFrostNear.mashReferenceScore).toBeGreaterThanOrEqual(allInFiveScore);
+    expect(allInFrostNear.payoffRatioVsMash ?? 0).toBeLessThan(10);
+
+    // =========================================================================
+    // [P2-1] 真实牌库余张过滤意外升档（同素过滤四条 + 顺子过滤同顺）
+    // =========================================================================
+    // 4A. [f6, f6, f6, f2] 同素听牌，牌库余张 [f6, f6, f9]（原中位数 f6 会变四条导致同素预估暴跌）
+    const p21FlushHand: readonly Card[] = [
+      mk('rt13_p21_f6a', 'frost', 6),
+      mk('rt13_p21_f6b', 'frost', 6),
+      mk('rt13_p21_f6c', 'frost', 6),
+      mk('rt13_p21_f2', 'frost', 2),
+      mk('rt13_p21_e5', 'ember', 5),
+      mk('rt13_p21_t3', 'thunder', 3),
+    ];
+    const p21FlushDeck: readonly Card[] = [
+      ...p21FlushHand,
+      mk('rt13_p21_dk_f6a', 'frost', 6),
+      mk('rt13_p21_dk_f6b', 'frost', 6),
+      mk('rt13_p21_dk_f9', 'frost', 9),
+    ];
+    const p21FlushCtx = {
+      wicks: twoFrostWicks,
+      deckCards: p21FlushDeck,
+      nightNumber: 5,
+      manualLevels: { flush: 8, four_of_a_kind: 1 },
+    };
+    const p21FlushCue = computeBuildNearReadyCue(
+      p21FlushHand,
+      twoFrostWicks,
+      WICKS_BY_ID,
+      SECTS,
+      p21FlushDeck,
+      p21FlushCtx,
+    )!;
+    const expectedPureFlushScore = computeHandPreview(
+      [...p21FlushHand.slice(0, 4), p21FlushDeck[p21FlushDeck.length - 1]!, p21FlushHand[4]!, p21FlushHand[5]!],
+      [0, 1, 2, 3, 4],
+      p21FlushCtx,
+    )!.estimatedScore;
+    expect(p21FlushCue.targetHandName).toBe('同元素');
+    expect(p21FlushCue.expectedTargetScore).toBe(expectedPureFlushScore);
+
+    // 4B. [f4, f5, f6, f7] 顺子听牌，牌库余张 [f8, f8, e8]（原中位数 f8 会升同顺失真）
+    const twoThunderWicks: readonly WickState[] = [
+      { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+      { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+    ];
+    const p21StraightHand: readonly Card[] = [
+      mk('rt13_p21_f4', 'frost', 4),
+      mk('rt13_p21_f5', 'frost', 5),
+      mk('rt13_p21_f6', 'frost', 6),
+      mk('rt13_p21_f7', 'frost', 7),
+      mk('rt13_p21_e2', 'ember', 2),
+      mk('rt13_p21_t1', 'thunder', 1),
+    ];
+    const p21StraightDeck: readonly Card[] = [
+      ...p21StraightHand,
+      mk('rt13_p21_dk_f8a', 'frost', 8),
+      mk('rt13_p21_dk_f8b', 'frost', 8),
+      mk('rt13_p21_dk_t8', 'thunder', 8),
+    ];
+    const p21StraightCtx = {
+      wicks: twoThunderWicks,
+      deckCards: p21StraightDeck,
+      nightNumber: 3,
+      manualLevels: { straight: 1, straight_flush: 1 },
+    };
+    const p21StraightCue = computeBuildNearReadyCue(
+      p21StraightHand,
+      twoThunderWicks,
+      WICKS_BY_ID,
+      SECTS,
+      p21StraightDeck,
+      p21StraightCtx,
+    )!;
+    const expectedPureStraightScore = computeHandPreview(
+      [
+        ...p21StraightHand.slice(0, 4),
+        p21StraightDeck[p21StraightDeck.length - 1]!,
+        p21StraightHand[4]!,
+        p21StraightHand[5]!,
+      ],
+      [0, 1, 2, 3, 4],
+      p21StraightCtx,
+    )!.estimatedScore;
+    expect(p21StraightCue.targetHandName).toBe('顺子');
+    expect(p21StraightCue.expectedTargetScore).toBe(expectedPureStraightScore);
+
+    // =========================================================================
+    // [P2-3] emitFlushWithDowngrade：跳电弧 (straightMaxGap=1) + 10 张手牌降档纯同素
+    // （前 2 张 extras 均为 f5 无法打破跳顺，须遍历剩余同元素牌从最小点数端 f1 降档产出纯 flush）
+    // =========================================================================
+    const pureFlushOnlyCatalog: Record<string, WickDefinition> = {
+      ...WICKS_BY_ID,
+      wick_rt13_pure_flush_only: {
+        id: 'wick_rt13_pure_flush_only',
+        name: '纯同素试灯',
+        sect: 'frost',
+        rarity: 'rare',
+        category: 'conditional',
+        price: 20,
+        shortEffect: '纯同素×8',
+        description: '仅对纯同元素牌型提供 ×8 总倍率（不含同元素顺子）。',
+        flavor: '',
+        scoringRules: [
+          {
+            phase: 'on_score',
+            condition: { handTypes: ['flush'] },
+            mulMult: 8,
+          },
+        ],
+      },
+    };
+    const skyBridgeFrostWicks: readonly WickState[] = [
+      { id: 'wick_sky_bridge', sect: 'thunder', stacks: 0 },
+      { id: 'wick_rt13_pure_flush_only', sect: 'frost', stacks: 0 },
+      { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+    ];
+    const skyBridgeHand10: readonly Card[] = [
+      mk('rt13_sb_f10', 'frost', 10),
+      mk('rt13_sb_f9', 'frost', 9),
+      mk('rt13_sb_f8', 'frost', 8),
+      mk('rt13_sb_f7', 'frost', 7),
+      mk('rt13_sb_f6', 'frost', 6),
+      mk('rt13_sb_f5a', 'frost', 5),
+      mk('rt13_sb_f5b', 'frost', 5),
+      mk('rt13_sb_f1', 'frost', 1),
+      mk('rt13_sb_e2', 'ember', 2),
+      mk('rt13_sb_t3', 'thunder', 3),
+    ];
+    const skyBridgeCtx = {
+      wicks: skyBridgeFrostWicks,
+      wickCatalog: pureFlushOnlyCatalog,
+      nightNumber: 5,
+    };
+    const skyBridgeCue = computeBuildReadyHandCue(
+      skyBridgeHand10,
+      skyBridgeFrostWicks,
+      pureFlushOnlyCatalog,
+      SECTS,
+      skyBridgeCtx,
+    )!;
+    expect(skyBridgeCue).not.toBeNull();
+    expect(skyBridgeCue.handType).toBe('flush');
+    expect(skyBridgeCue.recommendedCardIds).toContain('rt13_sb_f1');
+    const skyBridgePreview = computeHandPreview(
+      skyBridgeHand10,
+      skyBridgeCue.recommendedCardIds.map((id) => skyBridgeHand10.findIndex((c) => c.id === id)),
+      skyBridgeCtx,
+    )!;
+    expect(skyBridgePreview.handType).toBe('flush');
+    expect(skyBridgePreview.betterHandHint).toBeNull();
+
+    // =========================================================================
+    // [P3-2] HandUI 泼墨 2+2 融合名展示（不丢「·霜雷破」）
+    // =========================================================================
+    const { root } = createR2Dom();
+    const handUI = new HandUI({ bindGlobalContextMenu: false });
+    handUI.mount(root as unknown as HTMLElement);
+    try {
+      handUI.update({
+        hand: p11HandA,
+        handLimit: 8,
+        drawPileCount: 16,
+        discardPileCount: 0,
+        drawProgress: 0.25,
+        castCooldownRemaining: 0,
+        wicks: allInWicks,
+        nightNumber: 3,
+      });
+      const ribbon = root.findAll((el) => el.classList.contains('iw-preview-ribbon'))[0]!;
+      expect(ribbon.classList.contains('is-build-ready')).toBe(true);
+      const hintText = ribbon.findAll((el) => el.classList.contains('iw-build-ready-hint'))[0]!
+        .textContent;
+      expect(hintText).toContain('手牌已齐【满5泼墨散牌·霜雷破】');
+      const selectBtn = ribbon.findAll((el) =>
+        el.classList.contains('iw-build-ready-select-btn'),
+      )[0]!;
+      expect(selectBtn.textContent).toBe('选中「满5泼墨散牌·霜雷破」');
+      selectBtn.click();
+      expect(handUI.getSelectedHandIndices()).toHaveLength(5);
+      expect(ribbon.findAll((el) => el.classList.contains('iw-preview-swap-btn'))).toHaveLength(0);
     } finally {
       handUI.destroy();
     }

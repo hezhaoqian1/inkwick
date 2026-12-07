@@ -154,6 +154,10 @@ export interface BuildReadyHandCue {
   readonly handName: string;
   /** 若为融合构筑且该招牌大牌触发元素融合，附中文融合名 */
   readonly fusionName?: string | null;
+  /** 可选动作导向短标（如第 5 流派伴弃大散牌「满5伴弃」「满5泼墨散牌」；未设置时沿用 handName） */
+  readonly readyLabel?: string;
+  /** 第 5 流派伴弃大散牌相对单甩 1 张最高分牌的得分倍差（保留 1 位小数） */
+  readonly companionRatioVsSingle?: number;
   /** 经真实无副作用计分引擎结算后的构筑主力大牌单次施放预估总分（传入 previewCtx 时提供） */
   readonly estimatedScore?: number;
   /** 构筑主力大牌触发的额外连放次数（传入 previewCtx 时提供） */
@@ -193,6 +197,12 @@ export interface BuildNearReadyCue {
   readonly deckOutCount?: number;
   /** 确定性推荐的安全非核心过牌杂牌 ID（严格排除 holdCardIds，最多 3 张；有非琉璃杂牌时避开琉璃防碎） */
   readonly cycleCardIds: readonly string[];
+  /** 听成目标牌型后的无副作用实算预期单发分（传入 previewCtx 时提供） */
+  readonly expectedTargetScore?: number;
+  /** 当前手牌直接乱按/立即出牌的基准单发分（传入 previewCtx 时提供） */
+  readonly mashReferenceScore?: number;
+  /** 听成预期单发分相对立即乱按基准分的倍差（expectedTargetScore / mashReferenceScore，保留 1 位小数） */
+  readonly payoffRatioVsMash?: number;
 }
 
 export interface PreferredSectRule {
@@ -289,6 +299,10 @@ export interface HandPreviewModel {
   readonly nearReadyCycleCardIds?: readonly string[];
   /** 听牌防拆/过牌态下牌库余张（已扣手牌）中可一步补齐该听牌的余张数 */
   readonly nearReadyDeckOutCount?: number;
+  /** 听牌防拆态下听成目标牌型的无副作用实算预期单发分 */
+  readonly nearReadyExpectedTargetScore?: number;
+  /** 听牌防拆态下听成预期单发分相对立即乱按基准分的倍差（保留 1 位小数） */
+  readonly nearReadyPayoffRatioVsMash?: number;
   /** 直接面向玩家的完整预估摘要，如「对子 · 筹码 32 × 倍率 4 ≈ 128」 */
   readonly previewHeadline: string;
   readonly extraCasts: number;
@@ -1360,16 +1374,34 @@ function buildGroupRepsOfSize(
       }
     }
 
-    // 若能凑出 2+2 / 3+2 融合元素配比（四条/五条），构造双元素融合候选
+    // 若能凑出 2+2 / 3+2 / 2+3 / 2+2+1 融合元素配比（四条/五条），构造双元素融合候选
     if (size >= 4) {
       for (const [e1, e2] of ELEMENT_PAIRS) {
         const a1 = byEl.get(e1) ?? [];
         const a2 = byEl.get(e2) ?? [];
-        if (a1.length >= 2 && a2.length >= 2 && a1.length + a2.length >= size) {
-          const take1 = Math.min(a1.length, size - 2);
-          const take2 = size - take1;
-          if (take1 >= 2 && take2 >= 2) {
-            addRep([...a1.slice(0, take1), ...a2.slice(0, take2)]);
+        if (a1.length >= 2 && a2.length >= 2) {
+          if (a1.length + a2.length >= size) {
+            const take1 = Math.min(a1.length, size - 2);
+            const take2 = size - take1;
+            if (take1 >= 2 && take2 >= 2) {
+              addRep([...a1.slice(0, take1), ...a2.slice(0, take2)]);
+            }
+            if (size === 5 && a2.length >= 3) {
+              addRep([...a1.slice(0, 2), ...a2.slice(0, 3)]);
+            }
+          }
+          // 五条补充 2+2+1 融合（两元素各 2 张 + 第 3 元素 1 张补第 5 张，含高蜡封/不同第 3 元素代表）
+          if (size === 5) {
+            const rest = scoringSealSorted.filter((c) => c.element !== e1 && c.element !== e2);
+            if (rest.length > 0) {
+              const seenThirdEl = new Set<ElementType>();
+              for (const rc of rest) {
+                if (!seenThirdEl.has(rc.element)) {
+                  seenThirdEl.add(rc.element);
+                  addRep([...a1.slice(0, 2), ...a2.slice(0, 2), rc]);
+                }
+              }
+            }
           }
         }
       }
@@ -1380,7 +1412,7 @@ function buildGroupRepsOfSize(
 }
 
 /**
- * 覆盖全手牌（含扩手上限至 9–12+ 张，零盲区）的 O(N) 结构化候选生成器：
+ * 覆盖 10–12+ 张扩手牌（9 张及以内走精确 DFS）的 O(N) 结构化候选生成器：
  * 按点数/元素/顺子链枚举五条、同素顺子、四条、葫芦、同素、顺子（含跳顺）、三条、两对、对子及融合变体，
  * 并补充蜡封优先（琉璃 > 朱砂 > 金蜡 > 墨封 > 素纸）变体与高阶牌型降档保留子集（去重、轻量不爆炸）。
  */
@@ -1527,10 +1559,10 @@ function scanStructuredHandCandidates(
       emitCandidate(pick);
       if (elCards.length <= targetLen) return;
 
-      // 高阶牌型降档保留子集：若所选恰好构成同元素顺子且手里仍有冗余同色牌，
-      // 逐位替换冗余同色牌以产出非顺普通同素（应对 flush 高级、straight_flush 1 级诀谱倒挂）
+      // 高阶牌型降档保留子集：若所选落入同元素顺子 / 四条 / 五条 / 葫芦等非纯 flush 牌型，
+      // 通过逐位替换与点数限频切片（禁四条、禁 3+2 葫芦）产出纯同素候选，防止高诀谱同素或霜门规则漏判
       const pickEval = evaluateHand(pick, evalOptions);
-      if (pickEval.handType !== 'straight_flush') return;
+      if (pickEval.handType === 'flush') return;
 
       const pickIds = new Set(pick.map((c) => c.id));
       const extras: Card[] = [];
@@ -1546,11 +1578,97 @@ function scanStructuredHandCandidates(
           if (extras.length >= 2) break;
         }
       }
+      let emittedPureFlush = false;
       for (const extra of extras) {
         for (let pos = targetLen - 1; pos >= 0; pos--) {
           const swapped = pick.slice();
           swapped[pos] = extra;
+          if (
+            pickEval.handType === 'straight_flush' &&
+            !emittedPureFlush &&
+            evaluateHand(swapped, evalOptions).handType === 'flush'
+          ) {
+            emittedPureFlush = true;
+          }
           emitCandidate(swapped);
+        }
+      }
+
+      // [RT13-P2-3] 跳电弧（straightMaxGap = 1）下前 2 张 extras 可能仍维持跳顺导致同顺降档失败；
+      // 从最小点数端与低点数端继续扫描剩余未入 pick 的同元素牌，找到首个纯同素替换即发射并停止
+      if (pickEval.handType === 'straight_flush' && !emittedPureFlush) {
+        const triedIds = new Set<string>(pickIds);
+        for (const extra of extras) {
+          triedIds.add(extra.id);
+        }
+        const remainingExtras = elCards
+          .filter((c) => !triedIds.has(c.id))
+          .sort((a, b) => {
+            if (a.rank !== b.rank) return a.rank - b.rank;
+            return compareCardsScoringSealFirst(a, b, indexById);
+          });
+        outer: for (const extra of remainingExtras) {
+          for (let pos = targetLen - 1; pos >= 0; pos--) {
+            const swapped = pick.slice();
+            swapped[pos] = extra;
+            if (evaluateHand(swapped, evalOptions).handType === 'flush') {
+              emitCandidate(swapped);
+              emittedPureFlush = true;
+              break outer;
+            }
+          }
+        }
+      }
+
+      // 若原选落入重牌类高阶（四条 / 五条 / 葫芦），直接按点数限频从 orderedPool 构造纯同素切片
+      if (
+        pickEval.handType === 'four_of_a_kind' ||
+        pickEval.handType === 'five_of_a_kind' ||
+        pickEval.handType === 'full_house'
+      ) {
+        // 策略 A：允许最多 1 组三条 + 其余点数各至多 1 张（3+1+1，彻底避开四条与 3+2 葫芦）
+        const sliceTripleSingle: Card[] = [];
+        const cntA = new Map<number, number>();
+        let tripleRankA: number | null = null;
+        for (const c of orderedPool) {
+          if (sliceTripleSingle.length >= targetLen) break;
+          const cur = cntA.get(c.rank) ?? 0;
+          if (cur >= 3) continue;
+          if (cur === 2) {
+            if (tripleRankA !== null) continue;
+            // 若已有另一对，则不能再成三条以免落入葫芦
+            let hasOtherPair = false;
+            for (const [rk, rkCnt] of cntA.entries()) {
+              if (rk !== c.rank && rkCnt >= 2) {
+                hasOtherPair = true;
+                break;
+              }
+            }
+            if (hasOtherPair) continue;
+            tripleRankA = c.rank;
+          } else if (cur === 1 && tripleRankA !== null && c.rank !== tripleRankA) {
+            // 已有三条时其余点数至多取 1 张，防止凑出 3+2 葫芦
+            continue;
+          }
+          sliceTripleSingle.push(c);
+          cntA.set(c.rank, cur + 1);
+        }
+        if (sliceTripleSingle.length === targetLen) {
+          emitCandidate(sliceTripleSingle);
+        }
+
+        // 策略 B：任意点数至多 2 张（2+2+1 / 2+1+1+1，必不落入四条/五条/葫芦）
+        const sliceMaxTwo: Card[] = [];
+        const cntB = new Map<number, number>();
+        for (const c of orderedPool) {
+          if (sliceMaxTwo.length >= targetLen) break;
+          const cur = cntB.get(c.rank) ?? 0;
+          if (cur >= 2) continue;
+          sliceMaxTwo.push(c);
+          cntB.set(c.rank, cur + 1);
+        }
+        if (sliceMaxTwo.length === targetLen) {
+          emitCandidate(sliceMaxTwo);
         }
       }
     };
@@ -1918,7 +2036,7 @@ function findBestHandCandidate(
     }
   };
 
-  if (hand.length <= 8) {
+  if (hand.length <= 9) {
     const dfsHand =
       sortMode === 'draw_order'
         ? hand
@@ -1977,8 +2095,8 @@ function findBestHandCandidate(
 }
 
 /**
- * 在玩家乱按弱散牌（`high_card` 且 `handPowerMult < 1`）时，扫描全部手牌（<=8 张走精确 DFS，
- * 9–12+ 张走 O(N) 全覆盖结构化候选扫描，零盲区）寻找更高威能的真实成牌可凑
+ * 在玩家乱按弱散牌（`high_card` 且 `handPowerMult < 1`）时，扫描全部手牌（<=9 张走精确 DFS，
+ * 10–12+ 张走 O(N) 全覆盖结构化候选扫描，零盲区）寻找更高威能的真实成牌可凑
  * （仅对满足门派 `boundElement` 约束的招牌牌型附加优先级），让回报差一目了然。
  */
 export function findBetterHandOpportunity(
@@ -2209,11 +2327,390 @@ export function computeSupersetUpgradeHint(
   return undefined;
 }
 
+function hasHigherBuildRoute(details: DerivedBuildTargetDetails): boolean {
+  if (details.profile.requiresFusion) {
+    return true;
+  }
+  for (let i = 0; i < details.rules.length; i++) {
+    const r = details.rules[i]!;
+    if (
+      r.prefersFusion ||
+      r.handTypes.has('flush') ||
+      r.handTypes.has('straight') ||
+      r.handTypes.has('straight_flush') ||
+      r.handTypes.has('three_of_a_kind') ||
+      r.handTypes.has('full_house') ||
+      r.handTypes.has('four_of_a_kind') ||
+      r.handTypes.has('five_of_a_kind')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const TWO_PAIR_OR_HEAVY_RANK_SPECIALIST_WICK_IDS: ReadonlySet<string> = new Set([
+  'wick_double_echo',
+  'wick_ghost_needle',
+  'wick_paper_mask',
+  'wick_boss_shears',
+  'wick_shadow_follow',
+]);
+
+function hasExplicitCompanionCoreWick(
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+): boolean {
+  for (let i = 0; i < wicks.length; i++) {
+    const w = wicks[i]!;
+    const def = wickCatalog[w.id];
+    if (
+      w.id === 'wick_ash_kiln' ||
+      w.id === 'wick_all_in_ink' ||
+      def?.ruleModifiers?.allCardsScore === true ||
+      (def?.scoringRules?.some((r) => r.dynamic?.kind === 'per_non_scoring_card') ?? false)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasTwoPairOrHeavyRankSpecialistWick(
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+): boolean {
+  for (let i = 0; i < wicks.length; i++) {
+    const w = wicks[i]!;
+    if (TWO_PAIR_OR_HEAVY_RANK_SPECIALIST_WICK_IDS.has(w.id)) {
+      return true;
+    }
+    const def = wickCatalog[w.id];
+    const scoringRules = def?.scoringRules ?? [];
+    if (
+      scoringRules.some(
+        (rule) =>
+          rule.condition?.handTypes?.includes('two_pair') ||
+          rule.condition?.handTypes?.includes('three_of_a_kind'),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findRuleMatchedBuildReadyCandidate(
+  hand: readonly Card[],
+  details: DerivedBuildTargetDetails,
+  evalOptions: HandEvalOptions,
+  sortMode: HandSortMode,
+  candidateScorer?: (evaluation: HandEvaluation) => ScoringResult,
+): BestHandCandidate | null {
+  if (details.rules.length === 0) {
+    return null;
+  }
+  return findBestHandCandidate(hand, evalOptions, 0, details.rules, 1, {
+    onlyMatchingRules: true,
+    requireBigHand: true,
+    allowFusionPair: details.profile.requiresFusion,
+    sortMode,
+    ...(candidateScorer ? { scoreCandidate: candidateScorer } : {}),
+  });
+}
+
+function computeCompanionDiscardReadyCue(
+  hand: readonly Card[],
+  wicks: readonly WickState[],
+  details: DerivedBuildTargetDetails,
+  evalOptions: HandEvalOptions,
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+  sectCatalog: Readonly<Record<SectType, SectCatalogEntry>>,
+  sortMode: HandSortMode,
+  previewCtx?: HandPreviewContext,
+  candidateScorer?: (evaluation: HandEvaluation) => ScoringResult,
+): BuildReadyHandCue | null {
+  if (!details.profile.prefersCompanionDiscard || hand.length < 4) {
+    return null;
+  }
+  const hasExplicitCompanion = hasExplicitCompanionCoreWick(wicks, wickCatalog);
+  // 若同时持有前 4 路线（同素/顺子/三条系/并蒂融合），绝不抢占其现成或差 1 张听牌提示
+  if (hasHigherBuildRoute(details)) {
+    if (!hasExplicitCompanion) {
+      return null;
+    }
+    if (
+      computeBuildNearReadyCue(hand, wicks, wickCatalog, sectCatalog, previewCtx?.deckCards) !==
+      null
+    ) {
+      return null;
+    }
+  } else if (!hasExplicitCompanion || hasTwoPairOrHeavyRankSpecialistWick(wicks, wickCatalog)) {
+    // [RT13-P1-2] 纯 2/3/5 烬（无燃灰窑/泼墨全收）或混搭两对/重牌专精芯时，若存在有效两对听牌则伴弃退让，杜绝同手牌互搏
+    if (
+      computeBuildNearReadyCue(hand, wicks, wickCatalog, sectCatalog, previewCtx?.deckCards) !==
+      null
+    ) {
+      return null;
+    }
+  }
+
+  const scorer =
+    candidateScorer ??
+    createPreviewScoreEvaluator(hand, wicks, wickCatalog, sectCatalog, previewCtx ?? {})
+      .scoreCandidate;
+
+  const isAllIn =
+    evalOptions.allCardsScore === true || wicks.some((w) => w.id === 'wick_all_in_ink');
+
+  const indexedHand = hand.map((card, handIndex) => ({ card, handIndex }));
+  if (sortMode !== 'draw_order') {
+    indexedHand.sort((a, b) =>
+      compareCardsForSortMode(a.card, a.handIndex, b.card, b.handIndex, sortMode),
+    );
+  }
+  const visualHand = indexedHand.map((entry) => entry.card);
+  const visualIndexById = new Map<string, number>();
+  for (let i = 0; i < visualHand.length; i++) {
+    visualIndexById.set(visualHand[i]!.id, i);
+  }
+
+  let bestEval: HandEvaluation | null = null;
+  let bestScoring: ScoringResult | null = null;
+  let bestEffScore = -1;
+  let bestEffDamage = -1;
+  let bestNonScoringInk = -1;
+  let bestWastedScoringSeals = Number.POSITIVE_INFINITY;
+  let bestLen = 0;
+  let bestNonScoringRankSum = Number.POSITIVE_INFINITY;
+  let bestScoringRankSum = -1;
+
+  const seenSigs = new Set<string>();
+  const considerCompanion = (rawCards: readonly Card[]): void => {
+    if (rawCards.length < 4 || rawCards.length > MAX_CAST_CARDS) return;
+    const ordered = [...rawCards].sort(
+      (a, b) => (visualIndexById.get(a.id) ?? 0) - (visualIndexById.get(b.id) ?? 0),
+    );
+    const sig = ordered.map((c) => c.id).join('|');
+    if (seenSigs.has(sig)) return;
+    seenSigs.add(sig);
+
+    const ev = evaluateHand(ordered, evalOptions);
+    if (ev.handType !== 'high_card') return;
+
+    const scoring = scorer(ev);
+    const effScore = scoring.finalScore * (1 + scoring.extraCasts);
+    const effDamage = scoring.spellDamage * (1 + scoring.extraCasts);
+    let nonScoringInk = 0;
+    let wastedScoringSeals = 0;
+    let nonScoringRankSum = 0;
+    for (let i = 0; i < ev.nonScoringCards.length; i++) {
+      const nc = ev.nonScoringCards[i]!;
+      nonScoringRankSum += nc.rank;
+      if (nc.seal === 'ink_seal') {
+        nonScoringInk += 1;
+      } else if (nc.seal !== 'none') {
+        wastedScoringSeals += 1;
+      }
+    }
+    const scoringRankSum = sumScoringRanks(ev);
+    const len = ordered.length;
+
+    // [RT13-P1-1] 统一以等效法伤（effDamage）为主序、等效牌面分（effScore）为次序，与 findBestHandCandidate / computeHandPreview 严格单源一致
+    const isBetter =
+      bestEval === null ||
+      effDamage > bestEffDamage ||
+      (effDamage === bestEffDamage &&
+        (effScore > bestEffScore ||
+          (effScore === bestEffScore &&
+            (nonScoringInk > bestNonScoringInk ||
+              (nonScoringInk === bestNonScoringInk &&
+                (wastedScoringSeals < bestWastedScoringSeals ||
+                  (wastedScoringSeals === bestWastedScoringSeals &&
+                    (len > bestLen ||
+                      (len === bestLen &&
+                        (isAllIn
+                          ? scoringRankSum > bestScoringRankSum
+                          : nonScoringRankSum < bestNonScoringRankSum))))))))));
+    if (isBetter) {
+      bestEval = ev;
+      bestScoring = scoring;
+      bestEffScore = effScore;
+      bestEffDamage = effDamage;
+      bestNonScoringInk = nonScoringInk;
+      bestWastedScoringSeals = wastedScoringSeals;
+      bestLen = len;
+      bestNonScoringRankSum = nonScoringRankSum;
+      bestScoringRankSum = scoringRankSum;
+    }
+  };
+
+  const maxTargetLen = Math.min(MAX_CAST_CARDS, visualHand.length);
+  if (visualHand.length <= 9) {
+    const usedRanks = [false, false, false, false, false, false, false, false, false, false, false];
+    const picked: Card[] = [];
+    const dfs = (start: number): void => {
+      if (picked.length >= 4) {
+        considerCompanion(picked);
+      }
+      if (picked.length === maxTargetLen) return;
+      const needMin = Math.max(1, 4 - picked.length);
+      for (let i = start; i <= visualHand.length - needMin; i++) {
+        const card = visualHand[i]!;
+        if (usedRanks[card.rank]) continue;
+        usedRanks[card.rank] = true;
+        picked.push(card);
+        dfs(i + 1);
+        picked.pop();
+        usedRanks[card.rank] = false;
+      }
+    };
+    dfs(0);
+  } else if (isAllIn) {
+    const byRank = new Map<number, Card[]>();
+    for (let i = 0; i < visualHand.length; i++) {
+      const c = visualHand[i]!;
+      const arr = byRank.get(c.rank) ?? [];
+      arr.push(c);
+      byRank.set(c.rank, arr);
+    }
+    const distinctReps: Card[] = [];
+    for (const cardsAtRank of byRank.values()) {
+      const bestAtRank = [...cardsAtRank].sort((a, b) =>
+        compareCardsScoringSealFirst(a, b, visualIndexById),
+      )[0]!;
+      distinctReps.push(bestAtRank);
+    }
+    distinctReps.sort((a, b) => compareCardsScoringSealFirst(a, b, visualIndexById));
+    const pool = distinctReps.slice(0, 8);
+    const picked: Card[] = [];
+    const dfs = (start: number): void => {
+      if (picked.length >= 4) {
+        considerCompanion(picked);
+      }
+      if (picked.length === Math.min(MAX_CAST_CARDS, pool.length)) return;
+      for (let i = start; i < pool.length; i++) {
+        picked.push(pool[i]!);
+        dfs(i + 1);
+        picked.pop();
+      }
+    };
+    dfs(0);
+  } else {
+    const bestDiscardByRank = new Map<number, Card>();
+    for (let i = 0; i < visualHand.length; i++) {
+      const c = visualHand[i]!;
+      const prev = bestDiscardByRank.get(c.rank);
+      if (
+        !prev ||
+        CYCLE_SEAL_PRIORITY[c.seal] < CYCLE_SEAL_PRIORITY[prev.seal] ||
+        (CYCLE_SEAL_PRIORITY[c.seal] === CYCLE_SEAL_PRIORITY[prev.seal] &&
+          (visualIndexById.get(c.id) ?? 0) < (visualIndexById.get(prev.id) ?? 0))
+      ) {
+        bestDiscardByRank.set(c.rank, c);
+      }
+    }
+    for (let i = 0; i < visualHand.length; i++) {
+      const lead = visualHand[i]!;
+      const lowerReps: Card[] = [];
+      for (const [r, rep] of bestDiscardByRank.entries()) {
+        if (r < lead.rank) {
+          lowerReps.push(rep);
+        }
+      }
+      if (lowerReps.length < 3) continue;
+      lowerReps.sort((a, b) => {
+        const sealDiff = CYCLE_SEAL_PRIORITY[a.seal] - CYCLE_SEAL_PRIORITY[b.seal];
+        if (sealDiff !== 0) return sealDiff;
+        if (a.rank !== b.rank) return a.rank - b.rank;
+        return (visualIndexById.get(a.id) ?? 0) - (visualIndexById.get(b.id) ?? 0);
+      });
+      const pool = lowerReps.slice(0, 7);
+      const picked: Card[] = [lead];
+      const dfs = (start: number): void => {
+        if (picked.length >= 4) {
+          considerCompanion(picked);
+        }
+        if (picked.length === MAX_CAST_CARDS) return;
+        for (let j = start; j < pool.length; j++) {
+          picked.push(pool[j]!);
+          dfs(j + 1);
+          picked.pop();
+        }
+      };
+      dfs(0);
+    }
+  }
+
+  if (!bestEval || !bestScoring) {
+    return null;
+  }
+
+  const resolvedCompanion: HandEvaluation = bestEval;
+  const resolvedScoring: ScoringResult = bestScoring;
+
+  // 对比「仅单甩最高分单张」：必须严格更高（或带墨封伴弃白嫖补牌且分不降）
+  let singleCardScore = 0;
+  for (let i = 0; i < resolvedCompanion.playedCards.length; i++) {
+    const singleEv = evaluateHand([resolvedCompanion.playedCards[i]!], evalOptions);
+    const sRes = scorer(singleEv);
+    const sEff = sRes.finalScore * (1 + sRes.extraCasts);
+    if (sEff > singleCardScore) {
+      singleCardScore = sEff;
+    }
+  }
+  const beatsSingle =
+    bestEffScore > singleCardScore || (bestNonScoringInk > 0 && bestEffScore >= singleCardScore);
+  if (!beatsSingle) {
+    return null;
+  }
+
+  // 严格校验必须高于手牌中误打的弱对子及其他非散牌成牌（同时校验等效法伤与等效牌面分），绝不倒劝弃强成牌
+  const bestMadeHand = findBestHandCandidate(hand, evalOptions, 0, undefined, 1, {
+    sortMode,
+    scoreCandidate: scorer,
+  });
+  if (bestMadeHand && bestMadeHand.evaluation.handType !== 'high_card') {
+    const madeScoring = bestMadeHand.scoringResult ?? scorer(bestMadeHand.evaluation);
+    const madeEffScore = madeScoring.finalScore * (1 + madeScoring.extraCasts);
+    const madeEffDamage = madeScoring.spellDamage * (1 + madeScoring.extraCasts);
+    if (bestEffDamage <= madeEffDamage || bestEffScore <= madeEffScore) {
+      return null;
+    }
+  }
+
+  const cardCount = resolvedCompanion.playedCards.length;
+  const readyLabel = isAllIn ? `满${cardCount}泼墨散牌` : `满${cardCount}伴弃`;
+  const companionRatioVsSingle =
+    singleCardScore > 0 && bestEffScore > singleCardScore
+      ? Number((bestEffScore / singleCardScore).toFixed(1))
+      : undefined;
+  const sealHighlightLabel = buildSealHighlightLabel(resolvedCompanion.scoringCards);
+  const fusionName =
+    isAllIn && resolvedCompanion.fusionType !== null
+      ? FUSION_META[resolvedCompanion.fusionType].name
+      : null;
+
+  return {
+    buildBadge: details.profile.summaryBadge,
+    handType: 'high_card',
+    handName: HAND_BASE_STATS.high_card.name,
+    fusionName,
+    readyLabel,
+    ...(companionRatioVsSingle !== undefined ? { companionRatioVsSingle } : {}),
+    estimatedScore: resolvedScoring.finalScore,
+    extraCasts: resolvedScoring.extraCasts,
+    estimatedEffectiveScore: bestEffScore,
+    ...(sealHighlightLabel ? { sealHighlightLabel } : {}),
+    recommendedCardIds: resolvedCompanion.playedCards.map((c) => c.id),
+  };
+}
+
 /**
  * 空选态「招牌大牌已齐」轻提示计算器（纯函数）：
- * 仅在 `deriveBuildTargetProfile(wicks)` 非空且当前手牌中已完整凑齐至少 1 套构筑主力大牌型
- * （同素 / 顺子 / 同顺 / 三条 / 葫芦 / 四条 / 五条 / 两对，或融合构筑下真实融合牌型；绝不把随便一对散对子当大牌）
- * 时返回 `{ buildBadge, handType, handName, recommendedCardIds }`，否则返回 `null`。
+ * - 优先在 `details.rules` 非空时检测构筑主力大牌型（同素 / 顺子 / 同顺 / 三条 / 葫芦 / 四条 / 五条 / 两对，或融合构筑下真实融合牌型）；
+ * - 若未命中高阶规则且 `prefersCompanionDiscard` 为真（燃灰窑 / 泼墨全收伴弃流）且手牌 >= 4 张，
+ *   则实算 4–5 张无对/无顺/无同素 `high_card` 伴弃组合，仅当真实胜过单甩与弱对子时返回动作引导与一键选牌。
  */
 export function computeBuildReadyHandCue(
   hand: readonly Card[],
@@ -2226,7 +2723,7 @@ export function computeBuildReadyHandCue(
     return null;
   }
   const details = deriveBuildTargetDetails(wicks, wickCatalog, sectCatalog);
-  if (!details || details.rules.length === 0) {
+  if (!details || (details.rules.length === 0 && !details.profile.prefersCompanionDiscard)) {
     return null;
   }
 
@@ -2236,15 +2733,25 @@ export function computeBuildReadyHandCue(
     : undefined;
   const candidateScorer = previewEvaluator?.scoreCandidate;
   const sortMode: HandSortMode = previewCtx?.sortMode ?? 'draw_order';
-  const best = findBestHandCandidate(hand, evalOptions, 0, details.rules, 1, {
-    onlyMatchingRules: true,
-    requireBigHand: true,
-    allowFusionPair: details.profile.requiresFusion,
+  const best = findRuleMatchedBuildReadyCandidate(
+    hand,
+    details,
+    evalOptions,
     sortMode,
-    ...(candidateScorer ? { scoreCandidate: candidateScorer } : {}),
-  });
+    candidateScorer,
+  );
   if (!best) {
-    return null;
+    return computeCompanionDiscardReadyCue(
+      hand,
+      wicks,
+      details,
+      evalOptions,
+      wickCatalog,
+      sectCatalog,
+      sortMode,
+      previewCtx,
+      candidateScorer,
+    );
   }
 
   const resolved = best.evaluation;
@@ -2563,10 +3070,269 @@ function getFusionElementPair(ft: FusionType): readonly [ElementType, ElementTyp
   return [a, b];
 }
 
+function pickMedianRepresentativeOut(outs: readonly Card[]): Card {
+  const sorted = [...outs].sort((a, b) => {
+    if (a.rank !== b.rank) return a.rank - b.rank;
+    const sealA = a.seal === 'none' ? 0 : 1;
+    const sealB = b.seal === 'none' ? 0 : 1;
+    if (sealA !== sealB) return sealA - sealB;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+  return sorted[Math.floor((sorted.length - 1) / 2)]!;
+}
+
+function createSyntheticNearDrawCard(rank: Card['rank'], element: ElementType): Card {
+  return {
+    id: '__preview_near_draw__',
+    element,
+    rank,
+    seal: 'none',
+  };
+}
+
+function pickNonFlushElement(
+  holdCards: readonly Card[],
+  preferred?: ElementType | null,
+): ElementType {
+  if (preferred) {
+    return preferred;
+  }
+  const present = new Set<ElementType>();
+  for (let i = 0; i < holdCards.length; i++) {
+    present.add(holdCards[i]!.element);
+  }
+  for (let i = 0; i < ALL_ELEMENTS.length; i++) {
+    const el = ALL_ELEMENTS[i]!;
+    if (!present.has(el)) {
+      return el;
+    }
+  }
+  return 'ember';
+}
+
+const SYNTHETIC_FLUSH_RANK_CANDIDATES: readonly Card['rank'][] = [
+  5, 6, 4, 7, 3, 8, 2, 9, 1, 10,
+];
+
+function createSyntheticFlushDrawCard(
+  holdCards: readonly Card[],
+  element: ElementType,
+  evalOptions: HandEvalOptions,
+): Card {
+  for (let i = 0; i < SYNTHETIC_FLUSH_RANK_CANDIDATES.length; i++) {
+    const candidate = createSyntheticNearDrawCard(SYNTHETIC_FLUSH_RANK_CANDIDATES[i]!, element);
+    if (evaluateHand([...holdCards, candidate], evalOptions).handType === 'flush') {
+      return candidate;
+    }
+  }
+  return createSyntheticNearDrawCard(5, element);
+}
+
+function createSyntheticStraightDrawCard(
+  holdCards: readonly Card[],
+  neededRanks: ReadonlySet<number>,
+  preferredElement?: ElementType | null,
+): Card {
+  const sortedRanks = [...neededRanks].sort((a, b) => a - b);
+  const rank = (sortedRanks[Math.floor((sortedRanks.length - 1) / 2)] ?? 5) as Card['rank'];
+  const element = pickNonFlushElement(holdCards, preferredElement);
+  return createSyntheticNearDrawCard(rank, element);
+}
+
+function computeNearReadyMashReferenceScore(
+  hand: readonly Card[],
+  details: DerivedBuildTargetDetails,
+  evalOptions: HandEvalOptions,
+  scoreCandidate: (evaluation: HandEvaluation) => ScoringResult,
+  sortMode: HandSortMode,
+): number {
+  let bestMashScore = 0;
+  const recordScore = (ev: HandEvaluation): void => {
+    const res = scoreCandidate(ev);
+    const eff = res.finalScore * (1 + res.extraCasts);
+    if (eff > bestMashScore) {
+      bestMashScore = eff;
+    }
+  };
+
+  // 1. 单张散牌
+  for (let i = 0; i < hand.length; i++) {
+    recordScore(evaluateHand([hand[i]!], evalOptions));
+  }
+
+  if (hand.length < 2) {
+    return bestMashScore;
+  }
+
+  // 2. [RT13-P1-3] 同步评估当前手牌中所有不满足构筑主力规则的现成成牌（对子/两对/三条/葫芦等），
+  //    且当全牌计分（allCardsScore）激活时同步评估最佳 3–5 张泼墨散牌，取最高等效单发输出
+  const isAllIn = evalOptions.allCardsScore === true;
+  const considerSubset = (candidate: readonly Card[]): void => {
+    if (candidate.length < 2 || candidate.length > MAX_CAST_CARDS) return;
+    const ev = evaluateHand(candidate, evalOptions);
+    if (ev.nonScoringCards.length > 0) return;
+    if (ev.handType === 'high_card') {
+      if (!isAllIn || candidate.length < 3) return;
+    }
+    if (matchesAnyPreferredRule(ev, details.rules)) return;
+    recordScore(ev);
+  };
+
+  if (hand.length <= 9) {
+    const dfsHand =
+      sortMode === 'draw_order'
+        ? hand
+        : hand
+            .map((card, handIndex) => ({ card, handIndex }))
+            .sort((a, b) =>
+              compareCardsForSortMode(a.card, a.handIndex, b.card, b.handIndex, sortMode),
+            )
+            .map((entry) => entry.card);
+    const maxSubset = Math.min(MAX_CAST_CARDS, dfsHand.length);
+    const chosen: Card[] = [];
+    const dfs = (start: number): void => {
+      if (chosen.length >= 2) {
+        considerSubset(chosen);
+      }
+      if (chosen.length === maxSubset) return;
+      for (let i = start; i < dfsHand.length; i++) {
+        chosen.push(dfsHand[i]!);
+        dfs(i + 1);
+        chosen.pop();
+      }
+    };
+    dfs(0);
+  } else {
+    const boundElements = new Set<ElementType>();
+    for (let i = 0; i < details.rules.length; i++) {
+      const be = details.rules[i]!.boundElement;
+      if (be !== null) boundElements.add(be);
+    }
+    scanStructuredHandCandidates(
+      hand,
+      evalOptions,
+      [...boundElements],
+      considerSubset,
+      sortMode,
+    );
+    if (isAllIn) {
+      const handIndexById = new Map<string, number>();
+      const byRank = new Map<number, Card[]>();
+      for (let i = 0; i < hand.length; i++) {
+        const c = hand[i]!;
+        handIndexById.set(c.id, i);
+        const arr = byRank.get(c.rank) ?? [];
+        arr.push(c);
+        byRank.set(c.rank, arr);
+      }
+      const distinctReps: Card[] = [];
+      for (const cardsAtRank of byRank.values()) {
+        const bestAtRank = [...cardsAtRank].sort((a, b) =>
+          compareCardsScoringSealFirst(a, b, handIndexById),
+        )[0]!;
+        distinctReps.push(bestAtRank);
+      }
+      distinctReps.sort((a, b) => compareCardsScoringSealFirst(a, b, handIndexById));
+      const pool = distinctReps.slice(0, 8);
+      const picked: Card[] = [];
+      const dfsAllIn = (start: number): void => {
+        if (picked.length >= 3) {
+          const ordered =
+            sortMode === 'draw_order'
+              ? picked
+              : [...picked].sort((a, b) =>
+                  compareCardsForSortMode(
+                    a,
+                    handIndexById.get(a.id) ?? 0,
+                    b,
+                    handIndexById.get(b.id) ?? 0,
+                    sortMode,
+                  ),
+                );
+          considerSubset(ordered);
+        }
+        if (picked.length === Math.min(MAX_CAST_CARDS, pool.length)) return;
+        for (let i = start; i < pool.length; i++) {
+          picked.push(pool[i]!);
+          dfsAllIn(i + 1);
+          picked.pop();
+        }
+      };
+      dfsAllIn(0);
+    }
+  }
+
+  return bestMashScore;
+}
+
+function attachNearReadyPayoff(
+  baseCue: BuildNearReadyCue,
+  hand: readonly Card[],
+  holdCards: readonly Card[],
+  drawCard: Card,
+  details: DerivedBuildTargetDetails,
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+  sectCatalog: Readonly<Record<SectType, SectCatalogEntry>>,
+  evalOptions: HandEvalOptions,
+  effectiveDeckCards?: readonly Card[],
+  previewCtx?: HandPreviewContext,
+): BuildNearReadyCue {
+  if (!previewCtx) {
+    return baseCue;
+  }
+  const sortMode: HandSortMode = previewCtx.sortMode ?? 'draw_order';
+  const effectivePreviewCtx: HandPreviewContext =
+    previewCtx.deckCards === undefined && effectiveDeckCards !== undefined
+      ? { ...previewCtx, deckCards: effectiveDeckCards }
+      : previewCtx;
+  const previewEvaluator = createPreviewScoreEvaluator(
+    hand,
+    wicks,
+    wickCatalog,
+    sectCatalog,
+    effectivePreviewCtx,
+  );
+
+  const handIndexById = new Map<string, number>();
+  for (let i = 0; i < hand.length; i++) {
+    handIndexById.set(hand[i]!.id, i);
+  }
+  const completedEntries = [
+    ...holdCards.map((card) => ({ card, handIndex: handIndexById.get(card.id) ?? 0 })),
+    { card: drawCard, handIndex: hand.length },
+  ];
+  completedEntries.sort((a, b) =>
+    compareCardsForSortMode(a.card, a.handIndex, b.card, b.handIndex, sortMode),
+  );
+  const completedCards = completedEntries.map((entry) => entry.card);
+  const targetEval = evaluateHand(completedCards, evalOptions);
+  const expectedTargetScore = previewEvaluator.scoreCandidate(targetEval).finalScore;
+  const mashReferenceScore = computeNearReadyMashReferenceScore(
+    hand,
+    details,
+    evalOptions,
+    previewEvaluator.scoreCandidate,
+    sortMode,
+  );
+  const payoffRatioVsMash =
+    mashReferenceScore > 0 && expectedTargetScore > mashReferenceScore
+      ? Number((expectedTargetScore / mashReferenceScore).toFixed(1))
+      : undefined;
+
+  return {
+    ...baseCue,
+    expectedTargetScore,
+    mashReferenceScore,
+    ...(payoffRatioVsMash !== undefined ? { payoffRatioVsMash } : {}),
+  };
+}
+
 /**
  * 构筑「差 1 张听牌」守牌提示计算器（纯函数，完全尊重规则改写灯芯与牌库余张死听过滤）：
  * 仅在当前构筑主力大牌尚未凑齐、但手牌已出现「差 1 张成型」的听牌结构时返回核心保留牌 ID、
  * 牌库余张听口数（传入 deckCards 时扣除当前手牌并自动过滤 0 张死听）与一键「保核过牌」杂牌列表，
+ * 传入可选 `previewCtx` 时进一步无副作用实算听成预期单发分与相对立即乱按基准分的倍差，
  * 引导不同构筑留不同核心牌、甩杂牌过牌，避免乱按拆散听牌。
  */
 export function computeBuildNearReadyCue(
@@ -2575,6 +3341,7 @@ export function computeBuildNearReadyCue(
   wickCatalog: Readonly<Record<string, WickDefinition>> = WICKS_BY_ID,
   sectCatalog: Readonly<Record<SectType, SectCatalogEntry>> = SECTS,
   deckCards?: readonly Card[],
+  previewCtx?: HandPreviewContext,
 ): BuildNearReadyCue | null {
   if (wicks.length === 0 || hand.length < 3) {
     return null;
@@ -2584,16 +3351,19 @@ export function computeBuildNearReadyCue(
     return null;
   }
 
-  // 若主力大牌已经凑齐，无需听牌提示
-  if (computeBuildReadyHandCue(hand, wicks, wickCatalog, sectCatalog) !== null) {
+  const evalOptions = collectHandEvalOptions(wicks, wickCatalog);
+  // 若主力规则大牌已经凑齐，无需听牌提示（仅校验规则主力大牌，避免与伴弃兜底互相抢占）
+  if (findRuleMatchedBuildReadyCandidate(hand, details, evalOptions, 'draw_order') !== null) {
     return null;
   }
 
-  const evalOptions = collectHandEvalOptions(wicks, wickCatalog);
   const { profile, rules } = details;
+  const effectiveDeckCards = deckCards ?? previewCtx?.deckCards;
   const handIdSet = new Set<string>(hand.map((c) => c.id));
   const remainingDeck: readonly Card[] | null =
-    deckCards !== undefined ? deckCards.filter((c) => !handIdSet.has(c.id)) : null;
+    effectiveDeckCards !== undefined
+      ? effectiveDeckCards.filter((c) => !handIdSet.has(c.id))
+      : null;
 
   const targetFusions = new Set<FusionType>();
   for (const r of rules) {
@@ -2666,7 +3436,7 @@ export function computeBuildNearReadyCue(
         const holdCardIds = bestCards.map((c) => c.id);
         const cycleBoundEls = new Set<ElementType>(flushBoundEls);
         cycleBoundEls.add(bestEl);
-        return {
+        const baseCue: BuildNearReadyCue = {
           buildBadge: profile.summaryBadge,
           targetHandName: '同元素',
           missingSummary: `差 1 张${ELEMENT_META[bestEl].name}牌凑【同元素】`,
@@ -2675,6 +3445,34 @@ export function computeBuildNearReadyCue(
           ...(bestOutCount !== undefined ? { deckOutCount: bestOutCount } : {}),
           cycleCardIds: selectSafeNearReadyCycleCardIds(hand, holdCardIds, cycleBoundEls, evalOptions),
         };
+        if (!previewCtx) {
+          return baseCue;
+        }
+        const matchingOuts = remainingDeck
+          ? remainingDeck.filter((dc) => dc.element === bestEl)
+          : [];
+        // [RT13-P2-1] 优先过滤落入纯同素的真活张，避免 [f6,f6,f6,f2] 抽 f6 意外变四条导致同素预估暴跌
+        const pureFlushOuts = matchingOuts.filter(
+          (dc) => evaluateHand([...bestCards, dc], evalOptions).handType === 'flush',
+        );
+        const representativeOuts = pureFlushOuts.length > 0 ? pureFlushOuts : matchingOuts;
+        const drawCard =
+          representativeOuts.length > 0
+            ? pickMedianRepresentativeOut(representativeOuts)
+            : createSyntheticFlushDrawCard(bestCards, bestEl, evalOptions);
+        return attachNearReadyPayoff(
+          baseCue,
+          hand,
+          bestCards,
+          drawCard,
+          details,
+          wicks,
+          wickCatalog,
+          sectCatalog,
+          evalOptions,
+          effectiveDeckCards,
+          previewCtx,
+        );
       }
     }
   }
@@ -2706,7 +3504,9 @@ export function computeBuildNearReadyCue(
     const hasFullRankStraight = findRankChains(uniqueRanks, targetLen, maxGap).length > 0;
     if (straightRules.length > 0 && needLen >= 2 && !hasFullRankStraight && uniqueRanks.length >= needLen) {
       let bestRanks: number[] | null = null;
+      let bestNeededRanks: Set<number> | null = null;
       let bestBoundHit = 0;
+      let bestRequiresBoundEl = false;
       let bestOutCount: number | undefined;
       let bestScore = -1;
       for (let i = 0; i <= uniqueRanks.length - needLen; i++) {
@@ -2743,19 +3543,22 @@ export function computeBuildNearReadyCue(
         if (score > bestScore) {
           bestScore = score;
           bestRanks = slice;
+          bestNeededRanks = neededRanks;
           bestBoundHit = boundHit;
+          bestRequiresBoundEl = requiresBoundElForOut;
           bestOutCount = outCount;
         }
       }
-      if (bestRanks) {
-        const holdIds = bestRanks.map(
-          (r) => pickBestCardFromList(byRank.get(r)!, straightBoundEls).id,
+      if (bestRanks && bestNeededRanks) {
+        const holdCards = bestRanks.map((r) =>
+          pickBestCardFromList(byRank.get(r)!, straightBoundEls),
         );
+        const holdIds = holdCards.map((c) => c.id);
         const needSpecificEl =
           !straightAllowsAnyElement && straightBoundEls.size > 0 && bestBoundHit === 0
             ? [...straightBoundEls][0]!
             : null;
-        return {
+        const baseCue: BuildNearReadyCue = {
           buildBadge: profile.summaryBadge,
           targetHandName: '顺子',
           missingSummary: needSpecificEl
@@ -2766,6 +3569,38 @@ export function computeBuildNearReadyCue(
           ...(bestOutCount !== undefined ? { deckOutCount: bestOutCount } : {}),
           cycleCardIds: selectSafeNearReadyCycleCardIds(hand, holdIds, straightBoundEls, evalOptions),
         };
+        if (!previewCtx) {
+          return baseCue;
+        }
+        const matchingOuts = remainingDeck
+          ? remainingDeck.filter(
+              (dc) =>
+                bestNeededRanks!.has(dc.rank) &&
+                (!bestRequiresBoundEl || straightBoundEls.has(dc.element)),
+            )
+          : [];
+        // [RT13-P2-1] 优先过滤落入纯顺子的真活张，避免 [f4,f5,f6,f7] 抽 f8 意外升同顺导致预估失真
+        const pureStraightOuts = matchingOuts.filter(
+          (dc) => evaluateHand([...holdCards, dc], evalOptions).handType === 'straight',
+        );
+        const representativeOuts = pureStraightOuts.length > 0 ? pureStraightOuts : matchingOuts;
+        const drawCard =
+          representativeOuts.length > 0
+            ? pickMedianRepresentativeOut(representativeOuts)
+            : createSyntheticStraightDrawCard(holdCards, bestNeededRanks, needSpecificEl);
+        return attachNearReadyPayoff(
+          baseCue,
+          hand,
+          holdCards,
+          drawCard,
+          details,
+          wicks,
+          wickCatalog,
+          sectCatalog,
+          evalOptions,
+          effectiveDeckCards,
+          previewCtx,
+        );
       }
     }
   }
@@ -2837,7 +3672,7 @@ export function computeBuildNearReadyCue(
               ? [...fhBoundEls][0]!
               : null;
           const holdCardIds = bestCards4.map((c) => c.id);
-          return {
+          const baseCue: BuildNearReadyCue = {
             buildBadge: profile.summaryBadge,
             targetHandName: '葫芦',
             missingSummary: needSpecificEl
@@ -2848,6 +3683,38 @@ export function computeBuildNearReadyCue(
             ...(bestOutCount !== undefined ? { deckOutCount: bestOutCount } : {}),
             cycleCardIds: selectSafeNearReadyCycleCardIds(hand, holdCardIds, fhBoundEls, evalOptions),
           };
+          if (!previewCtx) {
+            return baseCue;
+          }
+          const requiresBoundElForOut =
+            !fhAllowsAnyElement && fhBoundEls.size > 0 && !bestHasBound;
+          const matchingOuts = remainingDeck
+            ? remainingDeck.filter(
+                (dc) =>
+                  (dc.rank === bestPairRanks![0] || dc.rank === bestPairRanks![1]) &&
+                  (!requiresBoundElForOut || fhBoundEls.has(dc.element)),
+              )
+            : [];
+          const drawCard =
+            matchingOuts.length > 0
+              ? pickMedianRepresentativeOut(matchingOuts)
+              : createSyntheticNearDrawCard(
+                  bestPairRanks[1] as Card['rank'],
+                  pickNonFlushElement(bestCards4, needSpecificEl),
+                );
+          return attachNearReadyPayoff(
+            baseCue,
+            hand,
+            bestCards4,
+            drawCard,
+            details,
+            wicks,
+            wickCatalog,
+            sectCatalog,
+            evalOptions,
+            effectiveDeckCards,
+            previewCtx,
+          );
         }
       }
     }
@@ -2897,7 +3764,7 @@ export function computeBuildNearReadyCue(
             ? [...tripleBoundEls][0]!
             : null;
         const holdCardIds = bestPairCards.map((c) => c.id);
-        return {
+        const baseCue: BuildNearReadyCue = {
           buildBadge: profile.summaryBadge,
           targetHandName: '三条',
           missingSummary: needSpecificEl
@@ -2908,6 +3775,38 @@ export function computeBuildNearReadyCue(
           ...(bestOutCount !== undefined ? { deckOutCount: bestOutCount } : {}),
           cycleCardIds: selectSafeNearReadyCycleCardIds(hand, holdCardIds, tripleBoundEls, evalOptions),
         };
+        if (!previewCtx) {
+          return baseCue;
+        }
+        const requiresBoundElForOut =
+          !tripleAllowsAnyElement && tripleBoundEls.size > 0 && !bestHasBound;
+        const matchingOuts = remainingDeck
+          ? remainingDeck.filter(
+              (dc) =>
+                dc.rank === bestPairRank &&
+                (!requiresBoundElForOut || tripleBoundEls.has(dc.element)),
+            )
+          : [];
+        const drawCard =
+          matchingOuts.length > 0
+            ? pickMedianRepresentativeOut(matchingOuts)
+            : createSyntheticNearDrawCard(
+                bestPairRank as Card['rank'],
+                pickNonFlushElement(bestPairCards, needSpecificEl),
+              );
+        return attachNearReadyPayoff(
+          baseCue,
+          hand,
+          bestPairCards,
+          drawCard,
+          details,
+          wicks,
+          wickCatalog,
+          sectCatalog,
+          evalOptions,
+          effectiveDeckCards,
+          previewCtx,
+        );
       }
     }
 
@@ -2966,8 +3865,9 @@ export function computeBuildNearReadyCue(
             !fhAllowsAnyElement && fhBoundEls.size > 0 && !bestHasBound
               ? [...fhBoundEls][0]!
               : null;
-          const holdCardIds = [...bestTripleCards.map((c) => c.id), bestKicker.id];
-          return {
+          const holdCards = [...bestTripleCards, bestKicker];
+          const holdCardIds = holdCards.map((c) => c.id);
+          const baseCue: BuildNearReadyCue = {
             buildBadge: profile.summaryBadge,
             targetHandName: '葫芦',
             missingSummary: needSpecificEl
@@ -2978,6 +3878,38 @@ export function computeBuildNearReadyCue(
             ...(bestOutCount !== undefined ? { deckOutCount: bestOutCount } : {}),
             cycleCardIds: selectSafeNearReadyCycleCardIds(hand, holdCardIds, fhBoundEls, evalOptions),
           };
+          if (!previewCtx) {
+            return baseCue;
+          }
+          const requiresBoundElForOut =
+            !fhAllowsAnyElement && fhBoundEls.size > 0 && !bestHasBound;
+          const matchingOuts = remainingDeck
+            ? remainingDeck.filter(
+                (dc) =>
+                  dc.rank === bestKicker!.rank &&
+                  (!requiresBoundElForOut || fhBoundEls.has(dc.element)),
+              )
+            : [];
+          const drawCard =
+            matchingOuts.length > 0
+              ? pickMedianRepresentativeOut(matchingOuts)
+              : createSyntheticNearDrawCard(
+                  bestKicker.rank,
+                  pickNonFlushElement(holdCards, needSpecificEl),
+                );
+          return attachNearReadyPayoff(
+            baseCue,
+            hand,
+            holdCards,
+            drawCard,
+            details,
+            wicks,
+            wickCatalog,
+            sectCatalog,
+            evalOptions,
+            effectiveDeckCards,
+            previewCtx,
+          );
         }
       }
     }
@@ -2995,6 +3927,7 @@ export function computeBuildNearReadyCue(
       byRank.set(c.rank, arr);
     }
     const multiRanks = [...byRank.entries()].filter(([, list]) => list.length >= 2);
+    let bestHoldCards: Card[] | null = null;
     let bestHoldIds: string[] | null = null;
     let bestTargetLabel: string | null = null;
     let bestMissingRank = 0;
@@ -3064,6 +3997,7 @@ export function computeBuildNearReadyCue(
               sealBonus;
             if (score > bestScore) {
               bestScore = score;
+              bestHoldCards = [c1, c2, partner];
               bestHoldIds = [c1.id, c2.id, partner.id];
               bestTargetLabel = anyRankCompletes
                 ? `融合·${FUSION_META[ft].name}`
@@ -3079,9 +4013,9 @@ export function computeBuildNearReadyCue(
       }
     }
 
-    if (bestHoldIds && bestTargetLabel && bestMissingElement && bestFusionType) {
+    if (bestHoldCards && bestHoldIds && bestTargetLabel && bestMissingElement && bestFusionType) {
       const fusionBoundEls = new Set<ElementType>(getFusionElementPair(bestFusionType));
-      return {
+      const baseCue: BuildNearReadyCue = {
         buildBadge: profile.summaryBadge,
         targetHandName: bestTargetLabel,
         missingSummary: bestAnyRank
@@ -3092,6 +4026,35 @@ export function computeBuildNearReadyCue(
         ...(bestOutCount !== undefined ? { deckOutCount: bestOutCount } : {}),
         cycleCardIds: selectSafeNearReadyCycleCardIds(hand, bestHoldIds, fusionBoundEls, evalOptions),
       };
+      if (!previewCtx) {
+        return baseCue;
+      }
+      const matchingOuts = remainingDeck
+        ? remainingDeck.filter(
+            (dc) =>
+              dc.element === bestMissingElement && (bestAnyRank || dc.rank === bestMissingRank),
+          )
+        : [];
+      const drawCard =
+        matchingOuts.length > 0
+          ? pickMedianRepresentativeOut(matchingOuts)
+          : createSyntheticNearDrawCard(
+              (bestAnyRank ? 5 : bestMissingRank) as Card['rank'],
+              bestMissingElement,
+            );
+      return attachNearReadyPayoff(
+        baseCue,
+        hand,
+        bestHoldCards,
+        drawCard,
+        details,
+        wicks,
+        wickCatalog,
+        sectCatalog,
+        evalOptions,
+        effectiveDeckCards,
+        previewCtx,
+      );
     }
 
     // 4b. 全牌计分（泼墨全收）下 2 张 elA + 1 张 elB，补任意 1 张 elB 即可完成 2+2 融合
@@ -3103,6 +4066,7 @@ export function computeBuildNearReadyCue(
         byEl.set(c.element, arr);
       }
       let bestAllScore = -1;
+      let bestAllHoldCards: Card[] | null = null;
       let bestAllHold: string[] | null = null;
       let bestAllFt: FusionType | null = null;
       let bestAllNeededEl: ElementType | null = null;
@@ -3139,6 +4103,7 @@ export function computeBuildNearReadyCue(
             topMinor.rank;
           if (score > bestAllScore) {
             bestAllScore = score;
+            bestAllHoldCards = [topMajor[0]!, topMajor[1]!, topMinor];
             bestAllHold = [topMajor[0]!.id, topMajor[1]!.id, topMinor.id];
             bestAllFt = ft;
             bestAllNeededEl = neededEl;
@@ -3146,10 +4111,10 @@ export function computeBuildNearReadyCue(
           }
         }
       }
-      if (bestAllHold && bestAllFt && bestAllNeededEl) {
+      if (bestAllHoldCards && bestAllHold && bestAllFt && bestAllNeededEl) {
         const targetLabel = `融合·${FUSION_META[bestAllFt].name}`;
         const fusionBoundEls = new Set<ElementType>(getFusionElementPair(bestAllFt));
-        return {
+        const baseCue: BuildNearReadyCue = {
           buildBadge: profile.summaryBadge,
           targetHandName: targetLabel,
           missingSummary: `差 1 张${ELEMENT_META[bestAllNeededEl].name}牌凑【${targetLabel}】`,
@@ -3158,6 +4123,29 @@ export function computeBuildNearReadyCue(
           ...(bestAllOutCount !== undefined ? { deckOutCount: bestAllOutCount } : {}),
           cycleCardIds: selectSafeNearReadyCycleCardIds(hand, bestAllHold, fusionBoundEls, evalOptions),
         };
+        if (!previewCtx) {
+          return baseCue;
+        }
+        const matchingOuts = remainingDeck
+          ? remainingDeck.filter((dc) => dc.element === bestAllNeededEl)
+          : [];
+        const drawCard =
+          matchingOuts.length > 0
+            ? pickMedianRepresentativeOut(matchingOuts)
+            : createSyntheticNearDrawCard(5, bestAllNeededEl);
+        return attachNearReadyPayoff(
+          baseCue,
+          hand,
+          bestAllHoldCards,
+          drawCard,
+          details,
+          wicks,
+          wickCatalog,
+          sectCatalog,
+          evalOptions,
+          effectiveDeckCards,
+          previewCtx,
+        );
       }
     }
 
@@ -3166,6 +4154,7 @@ export function computeBuildNearReadyCue(
       if (fusionAllowsAny || targetFusions.size === 0) {
         // [R26-P2-1] 单挂双引无定向融合限制时，合并全部异色同点余张（避免拆成单元素只计 1/3 听口）
         let bestAnyPairScore = -1;
+        let bestAnyPairCard: Card | null = null;
         let bestAnyPairHold: string[] | null = null;
         let bestAnyPairRank = 0;
         let bestAnyPairEl: ElementType | null = null;
@@ -3183,16 +4172,17 @@ export function computeBuildNearReadyCue(
           const score = 50 + (outCount ?? 0) * 20 + c.rank + (c.seal !== 'none' ? 10 : 0);
           if (score > bestAnyPairScore) {
             bestAnyPairScore = score;
+            bestAnyPairCard = c;
             bestAnyPairHold = [c.id];
             bestAnyPairRank = c.rank;
             bestAnyPairEl = c.element;
             bestAnyPairOutCount = outCount;
           }
         }
-        if (bestAnyPairHold && bestAnyPairEl) {
+        if (bestAnyPairCard && bestAnyPairHold && bestAnyPairEl) {
           const targetLabel = '对子·融合';
           const fusionBoundEls = new Set<ElementType>([bestAnyPairEl]);
-          return {
+          const baseCue: BuildNearReadyCue = {
             buildBadge: profile.summaryBadge,
             targetHandName: targetLabel,
             missingSummary: `差 1 张异色「${bestAnyPairRank}点」凑【${targetLabel}】`,
@@ -3201,9 +4191,38 @@ export function computeBuildNearReadyCue(
             ...(bestAnyPairOutCount !== undefined ? { deckOutCount: bestAnyPairOutCount } : {}),
             cycleCardIds: selectSafeNearReadyCycleCardIds(hand, bestAnyPairHold, fusionBoundEls, evalOptions),
           };
+          if (!previewCtx) {
+            return baseCue;
+          }
+          const matchingOuts = remainingDeck
+            ? remainingDeck.filter(
+                (dc) => dc.rank === bestAnyPairRank && dc.element !== bestAnyPairEl,
+              )
+            : [];
+          const drawCard =
+            matchingOuts.length > 0
+              ? pickMedianRepresentativeOut(matchingOuts)
+              : createSyntheticNearDrawCard(
+                  bestAnyPairRank as Card['rank'],
+                  pickNonFlushElement([bestAnyPairCard], null),
+                );
+          return attachNearReadyPayoff(
+            baseCue,
+            hand,
+            [bestAnyPairCard],
+            drawCard,
+            details,
+            wicks,
+            wickCatalog,
+            sectCatalog,
+            evalOptions,
+            effectiveDeckCards,
+            previewCtx,
+          );
         }
       } else {
         let bestPairScore = -1;
+        let bestPairCard: Card | null = null;
         let bestPairHold: string[] | null = null;
         let bestPairFt: FusionType | null = null;
         let bestPairNeededEl: ElementType | null = null;
@@ -3230,6 +4249,7 @@ export function computeBuildNearReadyCue(
               (c.seal !== 'none' ? 10 : 0);
             if (score > bestPairScore) {
               bestPairScore = score;
+              bestPairCard = c;
               bestPairHold = [c.id];
               bestPairFt = ft;
               bestPairNeededEl = neededEl;
@@ -3238,10 +4258,10 @@ export function computeBuildNearReadyCue(
             }
           }
         }
-        if (bestPairHold && bestPairFt && bestPairNeededEl) {
+        if (bestPairCard && bestPairHold && bestPairFt && bestPairNeededEl) {
           const targetLabel = `对子·${FUSION_META[bestPairFt].name}`;
           const fusionBoundEls = new Set<ElementType>(getFusionElementPair(bestPairFt));
-          return {
+          const baseCue: BuildNearReadyCue = {
             buildBadge: profile.summaryBadge,
             targetHandName: targetLabel,
             missingSummary: `差 1 张「${ELEMENT_META[bestPairNeededEl].name}${bestPairRank}」凑【${targetLabel}】`,
@@ -3250,14 +4270,48 @@ export function computeBuildNearReadyCue(
             ...(bestPairOutCount !== undefined ? { deckOutCount: bestPairOutCount } : {}),
             cycleCardIds: selectSafeNearReadyCycleCardIds(hand, bestPairHold, fusionBoundEls, evalOptions),
           };
+          if (!previewCtx) {
+            return baseCue;
+          }
+          const matchingOuts = remainingDeck
+            ? remainingDeck.filter(
+                (dc) => dc.element === bestPairNeededEl && dc.rank === bestPairRank,
+              )
+            : [];
+          const drawCard =
+            matchingOuts.length > 0
+              ? pickMedianRepresentativeOut(matchingOuts)
+              : createSyntheticNearDrawCard(bestPairRank as Card['rank'], bestPairNeededEl);
+          return attachNearReadyPayoff(
+            baseCue,
+            hand,
+            [bestPairCard],
+            drawCard,
+            details,
+            wicks,
+            wickCatalog,
+            sectCatalog,
+            evalOptions,
+            effectiveDeckCards,
+            previewCtx,
+          );
         }
       }
     }
   }
 
   // 5. 非融合两对构筑（余烬 / 朱砂炉 / 伴弃两对 / 双响单对听牌）：按规则隔离绑定元素并剔除死听
-  // 守卫：至少 5 张手牌（留 3 张核心 + ≥2 张可甩杂牌），避免 ≤4 张短手牌时倒劝拆对子去单甩 0.3× 孤牌
-  if (!profile.requiresFusion && profile.targetHandTypes.includes('two_pair') && hand.length >= 5) {
+  // 守卫：至少 5 张手牌（留 3 张核心 + ≥2 张可甩杂牌），避免 ≤4 张短手牌时倒劝拆对子去单甩 0.3× 孤牌；
+  // [RT13-P1-2] 显式伴弃核心流（燃灰窑 / 泼墨全收且无两对/重牌专精芯）下跳过两对听牌，完全让位于伴弃大散牌以杜绝点击契牌拆听互搏
+  const suppressTwoPairForCompanionCore =
+    hasExplicitCompanionCoreWick(wicks, wickCatalog) &&
+    !hasTwoPairOrHeavyRankSpecialistWick(wicks, wickCatalog);
+  if (
+    !suppressTwoPairForCompanionCore &&
+    !profile.requiresFusion &&
+    profile.targetHandTypes.includes('two_pair') &&
+    hand.length >= 5
+  ) {
     const tpRules = rules.filter(
       (r) =>
         r.handTypes.has('two_pair') &&
@@ -3326,8 +4380,9 @@ export function computeBuildNearReadyCue(
           !tpAllowsAnyElement && tpBoundEls.size > 0 && !bestHasBound
             ? [...tpBoundEls][0]!
             : null;
-        const holdCardIds = [...pairCards.map((c) => c.id), bestKicker.id];
-        return {
+        const holdCards = [...pairCards, bestKicker];
+        const holdCardIds = holdCards.map((c) => c.id);
+        const baseCue: BuildNearReadyCue = {
           buildBadge: profile.summaryBadge,
           targetHandName: '两对',
           missingSummary: needSpecificEl
@@ -3338,6 +4393,38 @@ export function computeBuildNearReadyCue(
           ...(bestOutCount !== undefined ? { deckOutCount: bestOutCount } : {}),
           cycleCardIds: selectSafeNearReadyCycleCardIds(hand, holdCardIds, tpBoundEls, evalOptions),
         };
+        if (!previewCtx) {
+          return baseCue;
+        }
+        const requiresBoundElForOut =
+          !tpAllowsAnyElement && tpBoundEls.size > 0 && !bestHasBound;
+        const matchingOuts = remainingDeck
+          ? remainingDeck.filter(
+              (dc) =>
+                dc.rank === bestKicker!.rank &&
+                (!requiresBoundElForOut || tpBoundEls.has(dc.element)),
+            )
+          : [];
+        const drawCard =
+          matchingOuts.length > 0
+            ? pickMedianRepresentativeOut(matchingOuts)
+            : createSyntheticNearDrawCard(
+                bestKicker.rank,
+                pickNonFlushElement(holdCards, needSpecificEl),
+              );
+        return attachNearReadyPayoff(
+          baseCue,
+          hand,
+          holdCards,
+          drawCard,
+          details,
+          wicks,
+          wickCatalog,
+          sectCatalog,
+          evalOptions,
+          effectiveDeckCards,
+          previewCtx,
+        );
       }
     }
   }
@@ -3595,11 +4682,13 @@ export function computeHandPreview(
   let nearReadyHoldCardIds: readonly string[] | undefined;
   let nearReadyCycleCardIds: readonly string[] | undefined;
   let nearReadyDeckOutCount: number | undefined;
+  let nearReadyExpectedTargetScore: number | undefined;
+  let nearReadyPayoffRatioVsMash: number | undefined;
 
   if (isMashHighCard) {
     const nearReady =
       buildDetails !== null
-        ? computeBuildNearReadyCue(hand, wicks, wickCatalog, sectCatalog, ctx.deckCards)
+        ? computeBuildNearReadyCue(hand, wicks, wickCatalog, sectCatalog, ctx.deckCards, ctx)
         : null;
     const bestCand = findBestHandCandidate(
       hand,
@@ -3642,6 +4731,14 @@ export function computeHandPreview(
       nearReadyHoldCardIds = nearReady.holdCardIds;
       nearReadyCycleCardIds = nearReady.cycleCardIds;
       nearReadyDeckOutCount = nearReady.deckOutCount;
+      nearReadyExpectedTargetScore = nearReady.expectedTargetScore;
+      const mashDenom = Math.max(nearReady.mashReferenceScore ?? 0, currentEffectiveOutput);
+      nearReadyPayoffRatioVsMash =
+        nearReady.expectedTargetScore !== undefined &&
+        mashDenom > 0 &&
+        nearReady.expectedTargetScore > mashDenom
+          ? Number((nearReady.expectedTargetScore / mashDenom).toFixed(1))
+          : undefined;
       if (playedCards.some((c) => holdSet.has(c.id))) {
         breaksNearReadyDraw = nearReady.targetHandName;
       }
@@ -3762,6 +4859,7 @@ export function computeHandPreview(
       wickCatalog,
       sectCatalog,
       ctx.deckCards,
+      ctx,
     );
     if (nearReady) {
       const holdSet = new Set(nearReady.holdCardIds);
@@ -3769,6 +4867,14 @@ export function computeHandPreview(
         nearReadyHoldCardIds = nearReady.holdCardIds;
         nearReadyCycleCardIds = nearReady.cycleCardIds;
         nearReadyDeckOutCount = nearReady.deckOutCount;
+        nearReadyExpectedTargetScore = nearReady.expectedTargetScore;
+        const mashDenom = Math.max(nearReady.mashReferenceScore ?? 0, currentEffectiveOutput);
+        nearReadyPayoffRatioVsMash =
+          nearReady.expectedTargetScore !== undefined &&
+          mashDenom > 0 &&
+          nearReady.expectedTargetScore > mashDenom
+            ? Number((nearReady.expectedTargetScore / mashDenom).toFixed(1))
+            : undefined;
         if (playedCards.some((c) => holdSet.has(c.id))) {
           breaksNearReadyDraw = nearReady.targetHandName;
         }
@@ -3830,6 +4936,8 @@ export function computeHandPreview(
       ...(nearReadyHoldCardIds ? { nearReadyHoldCardIds } : {}),
       ...(nearReadyCycleCardIds ? { nearReadyCycleCardIds } : {}),
       ...(nearReadyDeckOutCount !== undefined ? { nearReadyDeckOutCount } : {}),
+      ...(nearReadyExpectedTargetScore !== undefined ? { nearReadyExpectedTargetScore } : {}),
+      ...(nearReadyPayoffRatioVsMash !== undefined ? { nearReadyPayoffRatioVsMash } : {}),
       previewHeadline,
       extraCasts: scoringResult.extraCasts,
       formationPreview,
@@ -3875,6 +4983,8 @@ export function computeHandPreview(
     ...(nearReadyHoldCardIds ? { nearReadyHoldCardIds } : {}),
     ...(nearReadyCycleCardIds ? { nearReadyCycleCardIds } : {}),
     ...(nearReadyDeckOutCount !== undefined ? { nearReadyDeckOutCount } : {}),
+    ...(nearReadyExpectedTargetScore !== undefined ? { nearReadyExpectedTargetScore } : {}),
+    ...(nearReadyPayoffRatioVsMash !== undefined ? { nearReadyPayoffRatioVsMash } : {}),
     previewHeadline,
     extraCasts: scoringResult.extraCasts,
     formationPreview,

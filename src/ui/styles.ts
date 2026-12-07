@@ -4649,6 +4649,36 @@ const INKWICK_UI_CSS = `
   pointer-events: none;
   z-index: 4;
 }
+.iw-deck-grid.is-dup-mode {
+  row-gap: 11px;
+  padding-bottom: 6px;
+}
+.iw-deck-card.has-copy-tag {
+  padding-bottom: 11px;
+}
+.iw-deck-card-copy-tag {
+  position: absolute;
+  bottom: -4px;
+  right: -4px;
+  padding: 0 4px;
+  height: 13px;
+  line-height: 13px;
+  border-radius: 999px;
+  font-size: 8.5px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  background: ${UI_THEME.inkBlack};
+  color: #E7DEC9;
+  border: 1px solid #8D8272;
+  pointer-events: none;
+  z-index: 3;
+}
+.iw-deck-card-copy-tag.is-capped {
+  background: #3E3323;
+  color: #F6DC9E;
+  border-color: ${UI_THEME.lanternWarm};
+}
 .iw-deck-added-banner {
   padding: 4px 8px;
   border-radius: 6px;
@@ -5285,36 +5315,65 @@ const INKWICK_UI_CSS = `
   color: #FAD0C8;
   font-weight: 800;
 }
-/* Boss 前夜（N6/N13/N19）右栏 720p 紧凑间距：抵消顶部备战条高度，确保 13 项属性末行「手牌上限」完整不裁切 */
+/* Boss 前夜（N6/N13/N19）右栏 720p 紧凑间距：抵消顶部备战条高度，确保 5 芯跨 3 门时 13 项属性末行「手牌上限」完整不裁切 */
 .iw-shop-backdrop.has-boss-eve .iw-shop-columns > .iw-shop-col:last-child {
-  padding: 5px 9px;
-  gap: 3px;
+  padding: 4px 8px;
+  gap: 2.5px;
 }
 .iw-shop-backdrop.has-boss-eve .iw-shop-columns > .iw-shop-col:last-child .iw-shop-scroll {
-  gap: 3px;
+  gap: 2.5px;
 }
 .iw-shop-backdrop.has-boss-eve .iw-overview-block {
-  padding: 4px 7px;
-  gap: 2px;
+  padding: 3px 6px;
+  gap: 1.5px;
+}
+.iw-shop-backdrop.has-boss-eve .iw-overview-block .iw-col-subtitle {
+  font-size: 10px;
+  line-height: 1.2;
 }
 .iw-shop-backdrop.has-boss-eve .iw-shop-col .iw-wick-zone.is-inline {
-  gap: 4px;
-}
-.iw-shop-backdrop.has-boss-eve .iw-shop-col .iw-wick-bar {
-  padding: 5px 4px 3px;
-}
-.iw-shop-backdrop.has-boss-eve .iw-shop-col .iw-wick-slot {
-  height: 50px;
-  padding: 3px 2px 2px;
-}
-.iw-shop-backdrop.has-boss-eve .iw-weapon-slots {
   gap: 3px;
 }
+.iw-shop-backdrop.has-boss-eve .iw-shop-col .iw-wick-bar {
+  padding: 4px 4px 2px;
+}
+.iw-shop-backdrop.has-boss-eve .iw-shop-col .iw-wick-slot {
+  height: 46px;
+  padding: 2px 2px 1px;
+}
+.iw-shop-backdrop.has-boss-eve .iw-shop-col .iw-sect-strip {
+  gap: 3px;
+}
+.iw-shop-backdrop.has-boss-eve .iw-shop-col .iw-sect-pill {
+  padding: 1px 6px;
+  gap: 3px;
+  font-size: 10px;
+  line-height: 1.25;
+}
+.iw-shop-backdrop.has-boss-eve .iw-shop-col .iw-sect-step {
+  font-size: 9.5px;
+  padding: 0 3px;
+}
+.iw-shop-backdrop.has-boss-eve .iw-shop-col .iw-sect-specialty {
+  font-size: 9.5px;
+  padding: 0 4px;
+}
+.iw-shop-backdrop.has-boss-eve .iw-overview-block .iw-service-row {
+  gap: 2.5px;
+}
+.iw-shop-backdrop.has-boss-eve .iw-overview-block .iw-service-row .iw-btn-ghost {
+  padding: 1px 4.5px;
+  font-size: 9.5px;
+  line-height: 1.25;
+}
+.iw-shop-backdrop.has-boss-eve .iw-weapon-slots {
+  gap: 2.5px;
+}
 .iw-shop-backdrop.has-boss-eve .iw-weapon-slot {
-  padding: 2px 6px;
+  padding: 1.5px 6px;
 }
 .iw-shop-backdrop.has-boss-eve .iw-manual-grid {
-  gap: 1.5px 4px;
+  gap: 1px 4px;
 }
 .iw-shop-backdrop.has-boss-eve .iw-manual-cell {
   padding: 1px 5px;
@@ -5324,7 +5383,7 @@ const INKWICK_UI_CSS = `
 }
 .iw-shop-backdrop.has-boss-eve .iw-stat-line {
   padding: 0 4px;
-  line-height: 1.2;
+  line-height: 1.18;
 }
 .iw-owned-items-wrap {
   display: flex;
