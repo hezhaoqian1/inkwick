@@ -4705,10 +4705,7 @@ export function computeShopDeckCraftGuidance(
   // [BUILD-UX-5] 2–3 烬激活共鸣时也会把 two_pair 写入 targetHandTypes；若明确持有伴弃/大散牌核心芯
   // 且未持有同点重牌/两对专精芯，优先直通 Branch 5 伴弃/泼墨分支，避免被 two_pair 截胡。
   const hasCompanionCoreWick =
-    wickIdSet.has('wick_ash_kiln') ||
-    wickIdSet.has('wick_all_in_ink') ||
-    wickIdSet.has('wick_lone_candle') ||
-    wickIdSet.has('wick_scorch_seal');
+    wickIdSet.has('wick_ash_kiln') || wickIdSet.has('wick_all_in_ink');
   const hasHeavyRankOrTwoPairSpecialistWick =
     wickIdSet.has('wick_double_echo') ||
     wickIdSet.has('wick_ghost_needle') ||
@@ -4843,7 +4840,7 @@ export function computeShopDeckCraftGuidance(
     };
   }
 
-  // 5. 伴弃换牌 / 大散牌专精（燃灰窑 / 孤烛 / 泼墨全收）
+  // 5. 伴弃换牌 / 大散牌专精（燃灰窑 / 泼墨全收）
   if (!profile.prefersCompanionDiscard) {
     return null;
   }

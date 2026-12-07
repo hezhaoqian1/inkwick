@@ -3205,9 +3205,29 @@ export class ShopUI {
       const tierOrder = prioritizeFiller
         ? (['filler', 'keep', 'core'] as const)
         : (['core', 'keep', 'filler'] as const);
+      const baseGroups: (typeof buildGroups.groups)[number][] = [];
       for (const tier of tierOrder) {
         const grp = buildGroups.groups.find((g) => g.tier === tier);
-        if (!grp || grp.items.length === 0) continue;
+        if (grp && grp.items.length > 0) {
+          baseGroups.push(grp);
+        }
+      }
+      let orderedGroups = baseGroups;
+      if (inActionMode && activeCraftRecSet.size > 0) {
+        const withRec: (typeof buildGroups.groups)[number][] = [];
+        const withoutRec: (typeof buildGroups.groups)[number][] = [];
+        for (const grp of baseGroups) {
+          if (grp.items.some((item) => activeCraftRecSet.has(item.card.id))) {
+            withRec.push(grp);
+          } else {
+            withoutRec.push(grp);
+          }
+        }
+        if (withRec.length > 0) {
+          orderedGroups = [...withRec, ...withoutRec];
+        }
+      }
+      for (const grp of orderedGroups) {
         const section = createEl(doc, 'div', `iw-deck-group is-${grp.tier}`);
         section.dataset.tier = grp.tier;
         const head = createEl(doc, 'div', `iw-deck-group-head is-${grp.tier}`);

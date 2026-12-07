@@ -8650,14 +8650,33 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
         /\b(core|keep|filler|ember|frost|thunder|shadow|ink_seal)\b/i,
       );
 
-      // [R1 严审 P1-3 回归] 按构筑下切入「染墨」模式时保持 core -> keep -> filler 自然序，不误把「可焚化杂牌」置顶标优先点选
+      // [R1 严审 P1-3 + R13 P2-2 回归] 按构筑下切入「染墨」模式时：
+      // 1) 含「荐」异色染墨目标的 filler 组稳定前置，其余组保持 core -> keep 顺序，且绝不挂焚化专属「优先点选」；
+      // 2) 退出改牌后完全复原 core -> keep -> filler；
+      // 3) 切入「封蜡」（荐牌全在 core 高点素纸霜牌）时保持 core -> keep -> filler 自然序，filler 无「优先点选」。
       const dyeServiceBtn = root.findAll(
         (el) => el.tagName === 'BUTTON' && el.textContent.startsWith('染墨 '),
       )[0]!;
       dyeServiceBtn.emit('click');
       const dyeGroups = root.findAll((el) => el.classList.contains('iw-deck-group'));
-      expect(dyeGroups.map((g) => g.dataset.tier)).toEqual(['core', 'keep', 'filler']);
-      expect(dyeGroups[2]!.allText()).not.toContain('优先点选');
+      expect(dyeGroups.map((g) => g.dataset.tier)).toEqual(['filler', 'core', 'keep']);
+      expect(dyeGroups[0]!.allText()).not.toContain('优先点选');
+      const firstDyeCard = dyeGroups[0]!.findAll((el) => el.classList.contains('iw-deck-card'))[0]!;
+      expect(firstDyeCard.classList.contains('is-craft-rec')).toBe(true);
+
+      const exitDyeBtn = root.findAll((el) => el.tagName === 'BUTTON' && el.textContent === '取消')[0]!;
+      exitDyeBtn.emit('click');
+      expect(
+        root.findAll((el) => el.classList.contains('iw-deck-group')).map((g) => g.dataset.tier),
+      ).toEqual(['core', 'keep', 'filler']);
+
+      const cinnabarBtn = root.findAll(
+        (el) => el.tagName === 'BUTTON' && el.allText().includes('朱砂 '),
+      )[0]!;
+      cinnabarBtn.emit('click');
+      const sealGroups = root.findAll((el) => el.classList.contains('iw-deck-group'));
+      expect(sealGroups.map((g) => g.dataset.tier)).toEqual(['core', 'keep', 'filler']);
+      expect(sealGroups[2]!.allText()).not.toContain('优先点选');
 
       // ART_UI_DIRECTION.md §7 校验：零 vw/vh、零红橙
       const cssText = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
@@ -13350,7 +13369,8 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       }
     };
 
-    // 1. 子功能 1 回归：2 烬 + 燃灰窑 / 3 烬 + 燃灰窑 / 2 烬 + 孤烛 / 2 烬 + 泼墨全收 不被 two_pair 截胡
+    // 1. 子功能 1 回归：2 烬 + 燃灰窑 / 3 烬 + 燃灰窑 / 2/3 烬 + 泼墨全收 不被 two_pair 截胡；
+    //    2 烬 + 烙印（wick_scorch_seal）为朱砂蜡封重触发核心，留在 Branch 4 推荐朱砂而非墨封
     const deckWithSealedLow = basePlayer.deck.map((c) =>
       c.element === 'ember' && c.rank === 1 ? { ...c, seal: 'ink_seal' as const } : c,
     );
@@ -13397,47 +13417,36 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(ember3AshKiln.recommendedSeal).toBe('ink_seal');
     assertGuidanceReasonsValid(ember3AshKiln, '3烬+燃灰窑');
 
-    const ember2LoneCandlePlayer: ShopPlayerSnapshot = {
-      ...basePlayer,
-      deck: deckWithSealedLow,
-      wicks: [
-        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
-        { id: 'wick_lone_candle', sect: 'ember', stacks: 0 },
-      ],
-    };
-    const ember2LoneCandle = computeShopDeckCraftGuidance(shopN3, ember2LoneCandlePlayer)!;
-    expect(ember2LoneCandle).not.toBeNull();
-    expect(ember2LoneCandle.recommendedModes).toEqual(['apply_seal', 'duplicate']);
-    expect(ember2LoneCandle.recommendedSeal).toBe('ink_seal');
-    expect(ember2LoneCandle.summaryText).toContain('伴弃');
-    expect(ember2LoneCandle.recommendedCardIdsByMode.apply_seal.length).toBeGreaterThan(0);
-    const loneVm = buildDeckOverviewViewModel(shopN3, ember2LoneCandlePlayer);
-    for (const cid of ember2LoneCandle.recommendedCardIdsByMode.apply_seal) {
-      const card = deckById.get(cid)!;
-      expect(card.rank).toBeLessThanOrEqual(3);
-      expect(card.seal).not.toBe('ink_seal');
-      expect(
-        getDeckCardActionEligibility(card, 'apply_seal', loneVm, {
-          sealTarget: ember2LoneCandle.recommendedSeal ?? 'ink_seal',
-        }).eligible,
-      ).toBe(true);
-    }
-    assertGuidanceReasonsValid(ember2LoneCandle, '2烬+孤烛');
-
-    // 2 烬 + 烙印（wick_scorch_seal）-> 进入 Branch 5 伴弃流
-    const ember2ScorchSeal = computeShopDeckCraftGuidance(shopN3, {
+    // [R13 审计 P1-4 回归] 2 烬 + 烙印（wick_scorch_seal）为朱砂重触发引擎而非伴弃芯：
+    // 必须留在 Branch 4 继承 recommendedSeal === 'cinnabar'，绝不误入 Branch 5 推荐 ink_seal！
+    const ember2ScorchSealPlayer: ShopPlayerSnapshot = {
       ...basePlayer,
       deck: deckWithSealedLow,
       wicks: [
         { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
         { id: 'wick_scorch_seal', sect: 'ember', stacks: 0 },
       ],
-    })!;
-    expect(ember2ScorchSeal.recommendedModes).toEqual(['apply_seal', 'duplicate']);
-    expect(ember2ScorchSeal.recommendedSeal).toBe('ink_seal');
+    };
+    const ember2ScorchSeal = computeShopDeckCraftGuidance(shopN3, ember2ScorchSealPlayer)!;
+    expect(ember2ScorchSeal).not.toBeNull();
+    expect(ember2ScorchSeal.recommendedModes).toEqual(['duplicate', 'incinerate']);
+    expect(ember2ScorchSeal.recommendedSeal).toBe('cinnabar');
+    expect(ember2ScorchSeal.recommendedSeal).not.toBe('ink_seal');
+    expect(ember2ScorchSeal.summaryText).not.toContain('墨封');
+    expect(ember2ScorchSeal.summaryText).not.toContain('伴弃');
+    expect(ember2ScorchSeal.recommendedCardIdsByMode.apply_seal.length).toBeGreaterThan(0);
+    const scorchVm = buildDeckOverviewViewModel(shopN3, ember2ScorchSealPlayer);
+    for (const cid of ember2ScorchSeal.recommendedCardIdsByMode.apply_seal) {
+      const card = deckById.get(cid)!;
+      expect(
+        getDeckCardActionEligibility(card, 'apply_seal', scorchVm, {
+          sealTarget: ember2ScorchSeal.recommendedSeal!,
+        }).eligible,
+      ).toBe(true);
+    }
     assertGuidanceReasonsValid(ember2ScorchSeal, '2烬+烙印');
 
-    // 2 烬 + 泼墨全收 -> 进入 Branch 5 大散牌分支（推朱砂 + 高点牌），且墨封冲突牌命中焚化互斥理由
+    // 2/3 烬 + 泼墨全收 -> 进入 Branch 5 大散牌分支（推朱砂 + 高点牌），且墨封冲突牌命中焚化互斥理由
     const inkSealedCardId = deckWithSealedLow.find((c) => c.seal === 'ink_seal')!.id;
     const ember2AllIn = computeShopDeckCraftGuidance(shopN3, {
       ...basePlayer,
@@ -13458,6 +13467,21 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       '墨封与泼墨冲突·焚化止损',
     );
     assertGuidanceReasonsValid(ember2AllIn, '2烬+泼墨全收');
+
+    const ember3AllIn = computeShopDeckCraftGuidance(shopN3, {
+      ...basePlayer,
+      deck: deckWithSealedLow,
+      wicks: [
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+        { id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 0 },
+        { id: 'wick_snapped_string', sect: 'ember', stacks: 0 },
+        { id: 'wick_all_in_ink', sect: 'misc', stacks: 0 },
+      ],
+    })!;
+    expect(ember3AllIn.recommendedModes).toEqual(['apply_seal', 'duplicate']);
+    expect(ember3AllIn.recommendedSeal).toBe('cinnabar');
+    expect(ember3AllIn.summaryText).toContain('大散牌');
+    assertGuidanceReasonsValid(ember3AllIn, '3烬+泼墨全收');
 
     // 若明确持有两对/重牌专精芯（双响 / 影随），即使同时带燃灰窑仍走两对重牌分支（Branch 4）
     const ember2WithDoubleEcho = computeShopDeckCraftGuidance(shopN3, {
@@ -13801,6 +13825,97 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       expect(root.findAll((el) => el.classList.contains('iw-deck-card-copy-tag'))).toHaveLength(0);
       expect(root.findAll((el) => el.classList.contains('iw-deck-card-rec-tag'))).toHaveLength(0);
       expect(root.findByClass('iw-deck-craft-guide')?.allText()).not.toContain('已置顶');
+
+      // 3d.5 [R13 审计 P2-2 回归] 霜同素流在「按构筑」排序下点击「染墨」：
+      // 含「荐」牌的 filler 组稳定前置至第 1 个 .iw-deck-group，第 1 张卡片即为 .is-craft-rec 的异色杂牌，
+      // 零重复 DOM，且退出改牌后 core 组恢复首位
+      const sortByBuildBtn = root.findAll(
+        (el) => el.classList.contains('iw-deck-sort-btn') && el.textContent === '按构筑',
+      )[0]!;
+      sortByBuildBtn.click();
+      const buildBrowseGroups = root.findAll((el) => el.classList.contains('iw-deck-group'));
+      expect(buildBrowseGroups.map((g) => g.dataset.tier)).toEqual(['core', 'keep', 'filler']);
+      expect(root.findAll((el) => el.classList.contains('iw-deck-card'))).toHaveLength(
+        customDeck.length,
+      );
+
+      const dyeBtn = root.findAll(
+        (el) => el.tagName === 'BUTTON' && el.textContent.startsWith('染墨 '),
+      )[0]!;
+      dyeBtn.click();
+      const buildDyeGroups = root.findAll((el) => el.classList.contains('iw-deck-group'));
+      expect(buildDyeGroups.map((g) => g.dataset.tier)).toEqual(['filler', 'core', 'keep']);
+      expect(buildDyeGroups[0]!.allText()).not.toContain('优先点选');
+      const buildDyeCards = root.findAll((el) => el.classList.contains('iw-deck-card'));
+      expect(buildDyeCards).toHaveLength(customDeck.length);
+      const firstBuildDyeGroupCards = buildDyeGroups[0]!.findAll((el) =>
+        el.classList.contains('iw-deck-card'),
+      );
+      expect(firstBuildDyeGroupCards[0]!.classList.contains('is-craft-rec')).toBe(true);
+      expect(firstBuildDyeGroupCards[0]!.dataset.element).not.toBe('frost');
+      expect(firstBuildDyeGroupCards[0]!.findByClass('iw-deck-card-rec-tag')).not.toBeNull();
+      const dyeRecCount = domGuidance.recommendedCardIdsByMode.dye.length;
+      expect(dyeRecCount).toBeGreaterThan(0);
+      expect(root.findByClass('iw-deck-craft-guide')?.allText()).toContain(
+        `已置顶 ${dyeRecCount} 张「荐」目标`,
+      );
+      for (let i = 0; i < buildDyeCards.length; i++) {
+        expect(buildDyeCards[i]!.classList.contains('is-craft-rec')).toBe(i < dyeRecCount);
+      }
+
+      // 退出染墨 -> core 组恢复首位、零荐标且总卡数不变
+      const buildCancelBtn = root.findAll(
+        (el) => el.tagName === 'BUTTON' && el.textContent === '取消',
+      )[0]!;
+      buildCancelBtn.click();
+      expect(
+        root.findAll((el) => el.classList.contains('iw-deck-group')).map((g) => g.dataset.tier),
+      ).toEqual(['core', 'keep', 'filler']);
+      expect(root.findAll((el) => el.classList.contains('iw-deck-card-rec-tag'))).toHaveLength(0);
+      expect(root.findAll((el) => el.classList.contains('iw-deck-card'))).toHaveLength(
+        customDeck.length,
+      );
+
+      // 多组同时含「荐」牌时稳定分区保序（keep + filler 均含染墨目标 -> keep -> filler -> core）
+      const mixedRecDeck: Card[] = [
+        ...Array.from({ length: 6 }, (_, i) => ({
+          id: `m_f9_${i}`,
+          element: 'frost' as const,
+          rank: 9 as const,
+          seal: 'none' as const,
+        })),
+        { id: 'm_f5', element: 'frost', rank: 5, seal: 'none' },
+        { id: 'm_e10', element: 'ember', rank: 10, seal: 'cinnabar' },
+        { id: 'm_e9', element: 'ember', rank: 9, seal: 'cinnabar' },
+        { id: 'm_s2', element: 'shadow', rank: 2, seal: 'none' },
+        { id: 'm_t3', element: 'thunder', rank: 3, seal: 'none' },
+      ];
+      const mixedRecPlayer: ShopPlayerSnapshot = { ...domPlayer, deck: mixedRecDeck };
+      ui.update(domShopN2, mixedRecPlayer);
+      expect(
+        root.findAll((el) => el.classList.contains('iw-deck-group')).map((g) => g.dataset.tier),
+      ).toEqual(['core', 'keep', 'filler']);
+      const mixedDyeBtn = root.findAll(
+        (el) => el.tagName === 'BUTTON' && el.textContent.startsWith('染墨 '),
+      )[0]!;
+      mixedDyeBtn.click();
+      const mixedDyeGroups = root.findAll((el) => el.classList.contains('iw-deck-group'));
+      expect(mixedDyeGroups.map((g) => g.dataset.tier)).toEqual(['keep', 'filler', 'core']);
+      const mixedKeepFirstCard = mixedDyeGroups[0]!.findAll((el) =>
+        el.classList.contains('iw-deck-card'),
+      )[0]!;
+      expect(mixedKeepFirstCard.classList.contains('is-craft-rec')).toBe(true);
+      expect(mixedKeepFirstCard.dataset.element).not.toBe('frost');
+      expect(root.findAll((el) => el.classList.contains('iw-deck-card'))).toHaveLength(
+        mixedRecDeck.length,
+      );
+      const mixedCancelBtn = root.findAll(
+        (el) => el.tagName === 'BUTTON' && el.textContent === '取消',
+      )[0]!;
+      mixedCancelBtn.click();
+      expect(
+        root.findAll((el) => el.classList.contains('iw-deck-group')).map((g) => g.dataset.tier),
+      ).toEqual(['core', 'keep', 'filler']);
 
       // 校验 DOM 全文本零英文枚举泄漏
       expect(root.allText()).not.toMatch(forbiddenEnRe);
