@@ -826,41 +826,63 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
     }
   });
 
-  it('verifies 9-card scanStructuredHandCandidates across all 5x5 archetype x generator cells without modulo aliasing', () => {
-    const rng = new SeededRng('oracle-9card-scan-v2-20261207');
+  it('verifies 300 seeded 9-card exact-DFS hands + 10-card fixed-heuristic repros NEVER miss optimal damage vs exhaustive C(n,1..5)', () => {
+    const rng = new SeededRng('oracle-9card-300-guardrail-20261207');
     const { makeCard, randomCard } = createCardFactory('t5');
 
-    const largeHandWickSets: Array<{ name: string; wicks: WickState[] }> = [
-      { name: 'starter_0wick_9card', wicks: [] },
-      { name: 'frost_4card_flush_9card', wicks: [makeWick('wick_snow_bridge'), makeWick('wick_winter_ink')] },
-      { name: 'thunder_4card_gap_9card', wicks: [makeWick('wick_step_lightning'), makeWick('wick_sky_bridge')] },
-      { name: 'combo_sf_4card_gap_9card', wicks: [makeWick('wick_snow_bridge'), makeWick('wick_step_lightning'), makeWick('wick_sky_bridge')] },
-      { name: 'shadow_5oak_9card', wicks: [makeWick('wick_ghost_needle'), makeWick('wick_paper_mask')] },
+    const largeHandWickSets: Array<{ name: string; wicks: WickState[]; manuals: Partial<Record<HandType, number>> }> = [
+      { name: 'starter_0wick_9card', wicks: [], manuals: {} },
+      {
+        name: 'frost_4card_flush_9card',
+        wicks: [
+          makeWick('wick_snow_bridge'),
+          makeWick('wick_winter_ink'),
+          makeWick('wick_ice_crack'),
+          makeWick('wick_frozen_sleeve'),
+          makeWick('wick_celadon_glaze'),
+        ],
+        manuals: { flush: 12 },
+      },
+      {
+        name: 'thunder_4card_gap_9card',
+        wicks: [makeWick('wick_step_lightning'), makeWick('wick_sky_bridge')],
+        manuals: { straight: 10 },
+      },
+      {
+        name: 'combo_sf_4card_gap_9card',
+        wicks: [makeWick('wick_snow_bridge'), makeWick('wick_step_lightning'), makeWick('wick_sky_bridge')],
+        manuals: { flush: 8, straight: 8 },
+      },
+      {
+        name: 'shadow_5oak_9card',
+        wicks: [makeWick('wick_ghost_needle'), makeWick('wick_paper_mask')],
+        manuals: { three_of_a_kind: 12 },
+      },
     ];
 
     let checkedStarter = 0;
     let checked5oaK = 0;
     let checkedSF = 0;
+    let checkedFrostFlush = 0;
     let checkedThunderStraight = 0;
     const missesOn9Card: string[] = [];
 
-    for (let t = 0; t < 150; t++) {
+    for (let t = 0; t < 300; t++) {
       const ws = largeHandWickSets[t % largeHandWickSets.length]!;
-      // Un-aliased 5x5 full Cartesian sweep: 6 hands per (archetype, generator) cell
+      // Un-aliased 5x5 full Cartesian sweep: 12 hands per (archetype, generator) cell = 300 total
       const gen = Math.floor(t / largeHandWickSets.length) % 5;
       const evalOpts = collectHandEvalOptions(ws.wicks, WICKS_BY_ID);
       const hand: Card[] = [];
 
       if (gen === 0) {
-        // 5oaK hidden inside 9 cards (cap extra cards off that rank so test focuses on 5oaK detection;
-        // the 6-of-a-rank 2+2+1 fusion 5oaK bug in viewModels.ts is tracked for Cards Team Merge #113)
+        // 5-6 copies of same rank hidden inside 9 cards (tests 2+2+1 fusion 5oaK & seal choices)
         const r = rng.nextInt(1, 10);
-        const otherRanks = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].filter((x) => x !== r);
-        for (let i = 0; i < 5; i++) hand.push(randomCard(rng, { ranks: [r] }));
-        for (let i = 5; i < 9; i++) hand.push(randomCard(rng, { ranks: otherRanks }));
+        const copies = t % 2 === 0 ? 6 : 5;
+        for (let i = 0; i < copies; i++) hand.push(randomCard(rng, { ranks: [r] }));
+        for (let i = copies; i < 9; i++) hand.push(randomCard(rng));
       } else if (gen === 1) {
         // Distinct 5-card straight flush (gapped when straightMaxGap >= 1)
-        const el = ws.name.includes('frost')
+        const el = ws.name.includes('frost') || ws.name.includes('combo')
           ? 'frost'
           : ws.name.includes('thunder')
             ? 'thunder'
@@ -872,11 +894,15 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
         for (const r of sfRanks) hand.push(makeCard(r, el));
         for (let i = 5; i < 9; i++) hand.push(randomCard(rng));
       } else if (gen === 2) {
-        // 4oaK hidden inside 9 cards
+        // 4oaK + same-element flush overlap inside 9 cards (stresses flush vs 4oaK downgrade!)
         const r = rng.nextInt(1, 10);
-        const otherRanks = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].filter((x) => x !== r);
-        for (let i = 0; i < 4; i++) hand.push(randomCard(rng, { ranks: [r] }));
-        for (let i = 4; i < 9; i++) hand.push(randomCard(rng, { ranks: otherRanks }));
+        const el = ws.name.includes('frost') ? 'frost' : ELEMENTS[rng.nextInt(0, 3)]!;
+        for (let i = 0; i < 4; i++) {
+          hand.push(makeCard(r, rng.chance(0.75) ? el : ELEMENTS[rng.nextInt(0, 3)]!, rng.chance(0.3) ? 'cinnabar' : 'none'));
+        }
+        hand.push(makeCard((r % 10) + 1, el));
+        hand.push(makeCard(((r + 2) % 10) + 1, el));
+        for (let i = 6; i < 9; i++) hand.push(randomCard(rng));
       } else if (gen === 3) {
         // Distinct-rank Flush hidden inside 9 cards
         const el = ws.name.includes('frost')
@@ -913,7 +939,7 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
           wicks: ws.wicks,
           wickCatalog: WICKS_BY_ID,
           sectCatalog: SECTS,
-          handLevels: {},
+          handLevels: ws.manuals,
           handStatsTable: HAND_BASE_STATS,
           heldCards: hand.filter((c) => !playedIds.has(c.id)),
           handSizeBeforeCast: hand.length,
@@ -936,7 +962,7 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
             bestType = s.evalRes.handType;
           }
         }
-        const cue = computeStarterReadyHandCue(hand, { walkerId: 'lantern_bearer', manualLevels: {} });
+        const cue = computeStarterReadyHandCue(hand, { walkerId: 'lantern_bearer', manualLevels: ws.manuals });
         if (bestCleanDmg > 0) {
           if (!cue) {
             missesOn9Card.push(`9card#${t} (${ws.name}, gen=${gen}) returned null vs ${bestType}(${bestCleanDmg})`);
@@ -954,7 +980,7 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
           }
         }
       } else {
-        const cue = computeBuildReadyHandCue(hand, ws.wicks, WICKS_BY_ID, SECTS, { manualLevels: {} });
+        const cue = computeBuildReadyHandCue(hand, ws.wicks, WICKS_BY_ID, SECTS, { manualLevels: ws.manuals });
         const cueDmg = cue
           ? calcEffectiveDamage(
               evaluateHand(
@@ -967,6 +993,7 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
 
         let best5oaKDmg = -1;
         let bestFrostSFDmg = -1;
+        let bestFrostFlushDmg = -1;
         let bestThunderStraightDmg = -1;
         for (const s of subs) {
           if (s.evalRes.nonScoringCards.length > 0) continue;
@@ -978,6 +1005,10 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
           if (s.evalRes.handType === 'straight_flush' && s.evalRes.primaryElement === 'frost') {
             const d = calcEffectiveDamage(s.evalRes, playedIds);
             if (d > bestFrostSFDmg) bestFrostSFDmg = d;
+          }
+          if (s.evalRes.handType === 'flush' && s.evalRes.primaryElement === 'frost') {
+            const d = calcEffectiveDamage(s.evalRes, playedIds);
+            if (d > bestFrostFlushDmg) bestFrostFlushDmg = d;
           }
           if (
             (s.evalRes.handType === 'straight' || s.evalRes.handType === 'straight_flush') &&
@@ -1004,27 +1035,137 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
             );
           }
         }
+        if (bestFrostFlushDmg > 0 && ws.name === 'frost_4card_flush_9card') {
+          checkedFrostFlush += 1;
+          if (!cue || cueDmg < bestFrostFlushDmg) {
+            missesOn9Card.push(
+              `9card#${t} (${ws.name}, gen=${gen}): missed Frost Flush dmg=${bestFrostFlushDmg}, got ${cue?.handType ?? 'null'}(${cueDmg})`,
+            );
+          }
+        }
         if (bestThunderStraightDmg > 0 && ws.name === 'thunder_4card_gap_9card') {
           checkedThunderStraight += 1;
-          if (
-            !cue ||
-            (cue.handType !== 'straight' &&
-              cue.handType !== 'straight_flush' &&
-              cue.handType !== 'five_of_a_kind')
-          ) {
+          if (!cue || cueDmg < bestThunderStraightDmg) {
             missesOn9Card.push(
-              `9card#${t} (${ws.name}, gen=${gen}): missed Thunder straight/SF, got ${cue?.handType ?? 'null'}(${cueDmg})`,
+              `9card#${t} (${ws.name}, gen=${gen}): missed Thunder straight/SF dmg=${bestThunderStraightDmg}, got ${cue?.handType ?? 'null'}(${cueDmg})`,
             );
           }
         }
       }
     }
 
-    expect(checkedStarter).toBe(30);
-    expect(checked5oaK).toBeGreaterThanOrEqual(6);
-    expect(checkedSF).toBeGreaterThanOrEqual(10);
-    expect(checkedThunderStraight).toBeGreaterThanOrEqual(10);
-    expect(missesOn9Card, `9-card scanStructuredHandCandidates misses:\n${missesOn9Card.join('\n')}`).toEqual([]);
+    expect(checkedStarter).toBe(60);
+    expect(checked5oaK).toBeGreaterThanOrEqual(12);
+    expect(checkedSF).toBeGreaterThanOrEqual(20);
+    expect(checkedFrostFlush).toBeGreaterThanOrEqual(20);
+    expect(checkedThunderStraight).toBeGreaterThanOrEqual(20);
+    expect(missesOn9Card, `300-hand 9-card exact-DFS guardrail misses:\n${missesOn9Card.join('\n')}`).toEqual([]);
+
+    // Explicit regression locks for the 3 minimal repro hands at BOTH n=9 (exact DFS) and n=10 (fixed heuristic)!
+    const parseHand = (tokens: readonly string[]): Card[] =>
+      tokens.map((tok) => {
+        const [cardPart, sealPart] = tok.split(':');
+        const elMap: Record<string, ElementType> = { e: 'ember', f: 'frost', t: 'thunder', s: 'shadow' };
+        return makeCard(Number(cardPart!.slice(1)), elMap[cardPart![0]!]!, (sealPart as WaxSealType) ?? 'none');
+      });
+
+    // Repro A (caseIdx 60): 6 Frost cards with 4x f6 — must find Frost Flush (never null!) at both n=9 and n=10
+    const frost5Wicks = largeHandWickSets[1]!.wicks;
+    for (const tokens of [
+      ['f1:none', 'f6:ink_seal', 't1:none', 't10:none', 'f6:none', 'f6:cinnabar', 'f3:none', 'f6:none', 't6:gold_wax'],
+      ['f1:none', 'f6:ink_seal', 't1:none', 't10:none', 'f6:none', 'f6:cinnabar', 'f3:none', 'f6:none', 't6:gold_wax', 'e2:none'],
+    ]) {
+      const hand = parseHand(tokens);
+      const cue = computeBuildReadyHandCue(hand, frost5Wicks, WICKS_BY_ID, SECTS, { manualLevels: { flush: 12 } });
+      expect(cue, `repro A (n=${hand.length}) must not return null`).not.toBeNull();
+      expect(cue!.handType).toBe('flush');
+    }
+
+    // Repro B (caseIdx 41): 6x rank-8 shadow 5oaK — must pick 2+2+1 fusion 5oaK at both n=9 and n=10
+    const shadowWicks = largeHandWickSets[4]!.wicks;
+    for (const tokens of [
+      ['f8:none', 'e8:none', 'e7:none', 's8:none', 'e2:cinnabar', 'e7:none', 'f8:none', 't8:gold_wax', 't8:none'],
+      ['f8:none', 'e8:none', 'e7:none', 's8:none', 'e2:cinnabar', 'e7:none', 'f8:none', 't8:gold_wax', 't8:none', 'e1:none'],
+    ]) {
+      const hand = parseHand(tokens);
+      const evalOpts = collectHandEvalOptions(shadowWicks, WICKS_BY_ID);
+      const subs = enumerateAllSubsetsOfHand(hand, evalOpts);
+      let bestDmg = -1;
+      for (const s of subs) {
+        if (s.evalRes.nonScoringCards.length > 0 || s.evalRes.handType !== 'five_of_a_kind') continue;
+        const playedIds = new Set(s.indices.map((i) => hand[i]!.id));
+        const coeff = s.evalRes.fusionType ? FUSION_META[s.evalRes.fusionType].spellMultiplier : ELEMENT_META[s.evalRes.primaryElement].spellMultiplier;
+        const sc = scoreHand(s.evalRes, {
+          wicks: shadowWicks,
+          wickCatalog: WICKS_BY_ID,
+          sectCatalog: SECTS,
+          handLevels: { three_of_a_kind: 12 },
+          handStatsTable: HAND_BASE_STATS,
+          heldCards: hand.filter((c) => !playedIds.has(c.id)),
+          handSizeBeforeCast: hand.length,
+          spellCoefficient: coeff,
+          rng: PREVIEW_NO_SHATTER_RNG,
+        });
+        bestDmg = Math.max(bestDmg, sc.spellDamage * (1 + sc.extraCasts));
+      }
+      const cue = computeBuildReadyHandCue(hand, shadowWicks, WICKS_BY_ID, SECTS, { manualLevels: { three_of_a_kind: 12 } });
+      expect(cue).not.toBeNull();
+      const cueEval = evaluateHand(cue!.recommendedCardIds.map((id) => hand.find((c) => c.id === id)!), evalOpts);
+      const cueCoeff = cueEval.fusionType ? FUSION_META[cueEval.fusionType].spellMultiplier : ELEMENT_META[cueEval.primaryElement].spellMultiplier;
+      const cueSc = scoreHand(cueEval, {
+        wicks: shadowWicks,
+        wickCatalog: WICKS_BY_ID,
+        sectCatalog: SECTS,
+        handLevels: { three_of_a_kind: 12 },
+        handStatsTable: HAND_BASE_STATS,
+        heldCards: hand.filter((c) => !cue!.recommendedCardIds.includes(c.id)),
+        handSizeBeforeCast: hand.length,
+        spellCoefficient: cueCoeff,
+        rng: PREVIEW_NO_SHATTER_RNG,
+      });
+      expect(cueSc.spellDamage * (1 + cueSc.extraCasts), `repro B (n=${hand.length}) missed 2+2+1 fusion 5oaK`).toBe(bestDmg);
+    }
+
+    // Repro C (caseIdx 126): 0-wick starter 6x rank-9 — must pick 2xe9 + 2xf9 + s9:glaze fusion 5oaK at both n=9 and n=10
+    for (const tokens of [
+      ['s6:none', 't9:none', 'e9:none', 's9:glaze', 'e9:cinnabar', 'e10:none', 'f9:cinnabar', 't1:gold_wax', 'f9:none'],
+      ['s6:none', 't9:none', 'e9:none', 's9:glaze', 'e9:cinnabar', 'e10:none', 'f9:cinnabar', 't1:gold_wax', 'f9:none', 't2:none'],
+    ]) {
+      const hand = parseHand(tokens);
+      const subs = enumerateAllSubsetsOfHand(hand);
+      let bestDmg = -1;
+      for (const s of subs) {
+        if (s.evalRes.nonScoringCards.length > 0 || s.evalRes.handType === 'high_card') continue;
+        const playedIds = new Set(s.indices.map((i) => hand[i]!.id));
+        const coeff = s.evalRes.fusionType ? FUSION_META[s.evalRes.fusionType].spellMultiplier : ELEMENT_META[s.evalRes.primaryElement].spellMultiplier;
+        const sc = scoreHand(s.evalRes, {
+          wicks: [],
+          wickCatalog: WICKS_BY_ID,
+          handLevels: {},
+          handStatsTable: HAND_BASE_STATS,
+          heldCards: hand.filter((c) => !playedIds.has(c.id)),
+          handSizeBeforeCast: hand.length,
+          spellCoefficient: coeff,
+          rng: PREVIEW_NO_SHATTER_RNG,
+        });
+        bestDmg = Math.max(bestDmg, sc.spellDamage * (1 + sc.extraCasts));
+      }
+      const cue = computeStarterReadyHandCue(hand, { walkerId: 'lantern_bearer', manualLevels: {} });
+      expect(cue).not.toBeNull();
+      const cueEval = evaluateHand(cue!.recommendedCardIds.map((id) => hand.find((c) => c.id === id)!));
+      const cueCoeff = cueEval.fusionType ? FUSION_META[cueEval.fusionType].spellMultiplier : ELEMENT_META[cueEval.primaryElement].spellMultiplier;
+      const cueSc = scoreHand(cueEval, {
+        wicks: [],
+        wickCatalog: WICKS_BY_ID,
+        handLevels: {},
+        handStatsTable: HAND_BASE_STATS,
+        heldCards: hand.filter((c) => !cue!.recommendedCardIds.includes(c.id)),
+        handSizeBeforeCast: hand.length,
+        spellCoefficient: cueCoeff,
+        rng: PREVIEW_NO_SHATTER_RNG,
+      });
+      expect(cueSc.spellDamage * (1 + cueSc.extraCasts), `repro C (n=${hand.length}) missed 2+2+1 glaze fusion 5oaK`).toBe(bestDmg);
+    }
   });
 
   it('verifies CombatSim.previewCast matches scoreHand 1:1 on BOTH normal and fallback paths (with ruleModifiers, superset inheritance, allHandBaseMultBonus, wax seals & zero side effects)', () => {
