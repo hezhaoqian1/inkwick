@@ -830,7 +830,7 @@ export const WICKS: readonly WickDefinition[] = [
     price: 26,
     shortEffect: '奇/偶/魇增伤，三条系×1.25',
     description:
-      '常规奇数夜 ×1.4 倍率，常规偶数夜保底 +40 筹码、+2 倍率，第 7/14/20 夜「灯魇」首领战互斥触发 ×2.0 倍率且 +15% 暴击；打出「三条 / 葫芦 / 四条 / 五条」额外独立触发 ×1.25 倍率。',
+      '常规奇数夜 ×1.4 倍率，常规偶数夜保底 +40 筹码、+2 倍率，第 7/14/20 夜「灯魇」首领战互斥触发 ×1.45 倍率且 +8% 暴击；打出「三条 / 葫芦 / 四条 / 五条」额外独立触发 ×1.25 倍率。',
     flavor: '“专为大妖备下的铁剪，同点聚齐时更是一剪封喉。”',
     scoringRules: [
       {
@@ -847,8 +847,8 @@ export const WICKS: readonly WickDefinition[] = [
       {
         phase: 'on_score',
         condition: { isBossNight: true },
-        mulMult: 2,
-        spellModifier: { critChanceBonus: 0.15 },
+        mulMult: 1.45,
+        spellModifier: { critChanceBonus: 0.08 },
       },
       {
         phase: 'on_score',
