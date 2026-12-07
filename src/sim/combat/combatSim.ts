@@ -4,7 +4,6 @@ import {
   FUSION_META,
   HAND_BASE_STATS,
   isWickAllowedForWalker,
-  resolveEffectiveManualLevel,
   SECTS,
   WALKERS_BY_ID,
   WICKS,
@@ -22,11 +21,13 @@ import {
   evaluateInkSealBurn,
   MAX_COMBAT_EVENT_CASCADE_DEPTH,
   MAX_SPELL_AOE_RADIUS_MULT,
+  scoreHand,
   type HandBaseStats,
 } from '../cards';
 import {
   FIXED_DT,
   HAND_TYPES_ASCENDING,
+  MAX_CAST_CARDS,
   MAX_NIGHTS,
   MAX_WICK_SLOTS,
   type BossId,
@@ -41,6 +42,7 @@ import {
   type InputFrame,
   type ManualLevelMap,
   type PlayerStats,
+  type Rng,
   type ScoreBreakdown,
   type SimEvent,
   type Vec2,
@@ -173,6 +175,23 @@ const MIN_SPAWN_DIST_PX = 330;
 const IDEAL_SPAWN_MIN_PX = 420;
 const IDEAL_SPAWN_MAX_PX = 620;
 const RECENT_DASH_WINDOW_TICKS = 180; // 3.0s @ 60Hz
+
+/** Pure zero-side-effect preview RNG matching CardEngine.preview (no RNG consumption, no glaze shatter). */
+const PREVIEW_FALLBACK_RNG: Rng = {
+  next: () => 0.999999,
+  nextInt: (min: number) => Math.ceil(min),
+  nextFloat: (min: number) => min,
+  chance: () => false,
+  pick: <T>(items: readonly T[]): T => {
+    if (items.length === 0) {
+      throw new Error('PREVIEW_FALLBACK_RNG.pick: empty array');
+    }
+    return items[0]!;
+  },
+  shuffle: <T>(items: T[]): T[] => items,
+  getState: () => 0,
+  setState: () => {},
+};
 const BURN_TICK_INTERVAL_SEC = 0.25;
 const SPELL_SCORE_DAMAGE_SCALE = 0.55;
 const SPELL_CRIT_MULT = 1.75;
@@ -2472,7 +2491,7 @@ export class CombatSim {
 
   /** Pure zero-side-effect cast preview for live bottom-hand UI. */
   previewCast(indices: readonly number[]): ScoreBreakdown | null {
-    if (indices.length === 0) return null;
+    if (indices.length === 0 || indices.length > MAX_CAST_CARDS) return null;
     const ctx = this.buildCardCastContext();
     if (this.cardEngine.preview) {
       return this.cardEngine.preview(indices, ctx);
@@ -2492,33 +2511,61 @@ export class CombatSim {
     }
     if (selected.length === 0) return null;
 
+    const heldCards: Card[] = [];
+    for (let i = 0; i < hand.length; i++) {
+      if (!seen.has(i)) {
+        heldCards.push(hand[i]);
+      }
+    }
+
     const evalOpts = collectHandEvalOptions(this.wicks, WICKS_BY_ID);
     const evalRes = evaluateHand(selected, evalOpts);
-    const stats = this.handStatsTable?.[evalRes.handType] ?? HAND_BASE_STATS[evalRes.handType];
-    const level = resolveEffectiveManualLevel(evalRes.handType, this.manualLevels).effectiveLevel;
-    const baseChips = stats.baseChips + (level - 1) * stats.chipsPerLevel;
-    const baseMult = stats.baseMult + (level - 1) * stats.multPerLevel;
-    const rankSum = evalRes.scoringCards.reduce((sum, c) => sum + c.rank, 0);
-    const finalChips = baseChips + rankSum;
-    const finalMult = baseMult;
+    const totalDeckSize =
+      hand.length +
+      this.cardEngine.getDrawPileCount() +
+      this.cardEngine.getDiscardPileCount();
+    const result = scoreHand(evalRes, {
+      handLevels: ctx.manualLevels,
+      handStatsTable: this.resolvedHandStatsTable,
+      wicks: ctx.wicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      maxHandSize: this.getEffectiveHandLimit(),
+      heldCards,
+      handSizeBeforeCast: hand.length,
+      totalDeckSize,
+      walkerId: ctx.walkerId,
+      inkDrops: ctx.inkDrops,
+      burnedThisNight: this.getBurnedThisNight(),
+      dashesRecently: ctx.dashesRecently,
+      thunderChainsContext: ctx.thunderChainsContext,
+      frozenTargetCount: ctx.frozenTargetCount,
+      missingHpPct: ctx.missingHpPct ?? 0,
+      nightNumber: ctx.night,
+      isBossNight: isBossNightNumber(ctx.night),
+      activeFormationNodes: ctx.activeFormationNodes,
+      enemiesInsideFormation: ctx.enemiesInsideFormation,
+      rng: PREVIEW_FALLBACK_RNG,
+    });
 
     return {
-      handType: evalRes.handType,
-      playedCardIds: selected.map((c) => c.id),
-      scoringCardIds: evalRes.scoringCards.map((c) => c.id),
-      baseChips,
-      baseMult,
-      finalChips,
-      finalMult,
-      finalScore: Math.round(finalChips * finalMult),
-      primaryElement: evalRes.primaryElement,
-      fusionType: evalRes.fusionType,
-      steps: [],
-      retriggerCount: 0,
-      shatteredCardIds: [],
-      returnedCardIds: [],
-      bonusDrawCount: 0,
-      inkDropDelta: 0,
+      handType: result.handType,
+      playedCardIds: result.playedCardIds,
+      scoringCardIds: result.scoringCardIds,
+      baseChips: result.baseChips,
+      baseMult: result.baseMult,
+      finalChips: result.finalChips,
+      finalMult: result.finalMult,
+      finalScore: result.finalScore,
+      primaryElement: result.primaryElement,
+      fusionType: result.fusionType,
+      steps: result.steps,
+      retriggerCount: result.retriggerCount,
+      shatteredCardIds: result.shatteredCardIds,
+      returnedCardIds: result.returnedCardIds,
+      bonusDrawCount: result.bonusDrawCount,
+      inkDropDelta: result.inkDropDelta,
+      ...(result.spellModifiers ? { spellModifiers: result.spellModifiers } : {}),
     };
   }
 

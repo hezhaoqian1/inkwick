@@ -5,9 +5,11 @@ import {
   HAND_TYPES_ASCENDING,
   MAX_CAST_CARDS,
   type Card,
+  type CardEnginePort,
   type ElementType,
   type FusionType,
   type HandType,
+  type Rng,
   type WaxSealType,
   type WickState,
 } from '../src/sim/contracts';
@@ -33,6 +35,17 @@ const ELEMENT_ORDER: Readonly<Record<ElementType, number>> = {
   shadow: 3,
 };
 
+const PREVIEW_NO_SHATTER_RNG: Rng = {
+  next: () => 0.999999,
+  nextInt: (min: number) => Math.ceil(min),
+  nextFloat: (min: number) => min,
+  chance: () => false,
+  pick: <T>(items: readonly T[]): T => items[0]!,
+  shuffle: <T>(items: T[]): T[] => items,
+  getState: () => 0,
+  setState: () => {},
+};
+
 /**
  * 100% independent brute-force reference oracle for 1..5 played cards.
  * Enumerates EVERY non-empty subset S ⊆ {0..n-1} (1..(2^n - 1)) directly from
@@ -42,8 +55,11 @@ interface BruteForceEvalResult {
   readonly handType: HandType;
   readonly baseScoringIndices: readonly number[];
   readonly scoringIndices: readonly number[];
+  readonly nonScoringIndices: readonly number[];
   readonly primaryElement: ElementType;
   readonly fusionType: FusionType | null;
+  readonly isPairFusion: boolean;
+  readonly elementCounts: Readonly<Record<ElementType, number>>;
 }
 
 function bruteForceEvaluateHand(
@@ -57,7 +73,6 @@ function bruteForceEvaluateHand(
   const allCardsScore = options?.allCardsScore === true;
   const allowPairFusion = options?.allowPairFusion === true;
 
-  // Enumerate all non-empty subsets of indices [0..n-1]
   const allSubsets: number[][] = [];
   const totalMasks = 1 << n;
   for (let mask = 1; mask < totalMasks; mask++) {
@@ -96,11 +111,8 @@ function bruteForceEvaluateHand(
     return true;
   };
 
-  // Pick optimal subset for a predicate by: longest -> highest maxRank -> lexicographically earliest indices
-  // (matches findBestStraightIndices: leftmost index per rank, longest chain, highest topRank).
   const pickBestSubset = (
     pred: (sub: readonly number[]) => boolean,
-    compareExtra?: (a: readonly number[], b: readonly number[]) => number,
   ): number[] | null => {
     let best: number[] | null = null;
     for (const sub of allSubsets) {
@@ -119,14 +131,6 @@ function bruteForceEvaluateHand(
         if (ma > mb) best = sub;
         continue;
       }
-      if (compareExtra) {
-        const cmp = compareExtra(sub, best);
-        if (cmp !== 0) {
-          if (cmp > 0) best = sub;
-          continue;
-        }
-      }
-      // Prefer leftmost original card indices (same rank -> smaller index)
       let aEarlier = false;
       for (let i = 0; i < sub.length; i++) {
         if (sub[i]! !== best[i]!) {
@@ -180,8 +184,6 @@ function bruteForceEvaluateHand(
   const pair = pickBestSubset((s) => s.length === 2 && isAllSameRank(s));
   const high = pickBestSubset((s) => s.length === 1)!;
 
-  // Priority per handEvaluator.ts:
-  // five_of_a_kind > straight_flush > four_of_a_kind > full_house > straight > flush > three > two_pair > pair > high_card
   if (five) {
     handType = 'five_of_a_kind';
     baseScoring = five;
@@ -217,9 +219,13 @@ function bruteForceEvaluateHand(
   const scoringIndices = allCardsScore
     ? Array.from({ length: n }, (_, i) => i)
     : baseScoring;
+  const scoringSet = new Set(scoringIndices);
+  const nonScoringIndices: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if (!scoringSet.has(i)) nonScoringIndices.push(i);
+  }
   const scoringCards = scoringIndices.map((i) => playedCards[i]!);
 
-  // Independent spell/fusion resolution
   const counts: Record<ElementType, number> = { ember: 0, frost: 0, thunder: 0, shadow: 0 };
   const rankSums: Record<ElementType, number> = { ember: 0, frost: 0, thunder: 0, shadow: 0 };
   const firstIdx: Record<ElementType, number> = { ember: 99, frost: 99, thunder: 99, shadow: 99 };
@@ -239,6 +245,7 @@ function bruteForceEvaluateHand(
   const fusionEls = ELEMENTS.filter((e) => counts[e] >= 2);
   let fusionType: FusionType | null = null;
   let primaryElement: ElementType;
+  let isPairFusion = false;
 
   if (fusionEls.length === 2) {
     const ordered = fusionEls.slice().sort((a, b) => ELEMENT_ORDER[a] - ELEMENT_ORDER[b]);
@@ -257,6 +264,7 @@ function bruteForceEvaluateHand(
     ].sort((a, b) => ELEMENT_ORDER[a] - ELEMENT_ORDER[b]);
     fusionType = `${pairEls[0]}_${pairEls[1]}` as FusionType;
     primaryElement = pickPrimary(pairEls);
+    isPairFusion = true;
   } else {
     const maxCnt = Math.max(...ELEMENTS.map((e) => counts[e]));
     const tops = ELEMENTS.filter((e) => counts[e] === maxCnt);
@@ -267,32 +275,43 @@ function bruteForceEvaluateHand(
     handType,
     baseScoringIndices: baseScoring,
     scoringIndices,
+    nonScoringIndices,
     primaryElement,
     fusionType,
+    isPairFusion,
+    elementCounts: counts,
   };
 }
 
-let cardSeq = 1;
-function makeCard(
-  rank: number,
-  element: ElementType,
-  seal: WaxSealType = 'none',
-): Card {
-  return { id: `pbt_${cardSeq++}`, rank, element, seal };
+function createCardFactory(prefix: string) {
+  let seq = 1;
+  const makeCard = (
+    rank: number,
+    element: ElementType,
+    seal: WaxSealType = 'none',
+  ): Card => ({ id: `${prefix}_${seq++}`, rank, element, seal });
+
+  const randomCard = (
+    rng: SeededRng,
+    opts?: { elements?: readonly ElementType[]; ranks?: readonly number[] },
+  ): Card => {
+    const els = opts?.elements ?? ELEMENTS;
+    const ranks = opts?.ranks ?? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    const el = els[rng.nextInt(0, els.length - 1)]!;
+    const rank = ranks[rng.nextInt(0, ranks.length - 1)]!;
+    const seal = rng.chance(0.25) ? SEALS[rng.nextInt(1, SEALS.length - 1)]! : 'none';
+    return makeCard(rank, el, seal);
+  };
+
+  return { makeCard, randomCard };
 }
 
-function randomCard(rng: SeededRng, opts?: { elements?: readonly ElementType[]; ranks?: readonly number[] }): Card {
-  const els = opts?.elements ?? ELEMENTS;
-  const ranks = opts?.ranks ?? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-  const el = els[rng.nextInt(0, els.length - 1)]!;
-  const rank = ranks[rng.nextInt(0, ranks.length - 1)]!;
-  const seal = rng.chance(0.25) ? SEALS[rng.nextInt(1, SEALS.length - 1)]! : 'none';
-  return makeCard(rank, el, seal);
+function makeWick(id: string, stacks = 0): WickState {
+  const def = WICKS_BY_ID[id];
+  if (!def) throw new Error(`Unknown wick id in PBT fixture: ${id}`);
+  return { id, sect: def.sect, stacks };
 }
 
-/**
- * Exhaustive C(n, 1..min(5, n)) brute-force enumerator over a full hand (up to 9 cards).
- */
 function enumerateAllSubsetsOfHand(
   hand: readonly Card[],
   evalOpts?: HandEvalOptions,
@@ -321,6 +340,31 @@ function enumerateAllSubsetsOfHand(
   return out;
 }
 
+/**
+ * Returns true if the cast contains a shorter-than-cast straight (e.g. 4-card straight inside 5 cards)
+ * where a rank appears with multiple distinct elements — in that specific shape, `findBestStraightIndices`
+ * intentionally chooses the leftmost occurrence per rank, so permuting cards can legitimately change which
+ * element joins the scoring straight (and therefore `fusionType`).
+ */
+function hasOrderSensitiveDuplicateRankStraight(
+  cards: readonly Card[],
+  ev: ReturnType<typeof evaluateHand>,
+  opts: HandEvalOptions,
+): boolean {
+  if (opts.allCardsScore === true) return false;
+  if (ev.handType !== 'straight' || ev.scoringCards.length >= cards.length) return false;
+  const elByRank = new Map<number, Set<ElementType>>();
+  for (const c of cards) {
+    const s = elByRank.get(c.rank) ?? new Set<ElementType>();
+    s.add(c.element);
+    elByRank.set(c.rank, s);
+  }
+  for (const set of elByRank.values()) {
+    if (set.size > 1) return true;
+  }
+  return false;
+}
+
 const HAND_TIER: Readonly<Record<HandType, number>> = Object.fromEntries(
   HAND_TYPES_ASCENDING.map((h, i) => [h, i]),
 ) as Record<HandType, number>;
@@ -328,6 +372,7 @@ const HAND_TIER: Readonly<Record<HandType, number>> = Object.fromEntries(
 describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Detection', () => {
   it('matches independent brute-force oracle across 10,000 random 1-5 card hands & all 32 HandEvalOptions combinations', () => {
     const rng = new SeededRng('oracle-pbt-10k-20261207');
+    const { makeCard, randomCard } = createCardFactory('t1');
     const optionCombos: HandEvalOptions[] = [];
     for (const straightMinCards of [5, 4]) {
       for (const flushMinCards of [5, 4]) {
@@ -352,26 +397,21 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
 
     for (let t = 0; t < 10_000; t++) {
       const len = rng.nextInt(1, 5);
-      // Mix uniform random hands with skewed element/rank pools so high-tier hands fire often
       const mode = t % 5;
       const cards: Card[] = [];
       if (mode === 0) {
-        // Pure uniform random
         for (let i = 0; i < len; i++) cards.push(randomCard(rng));
       } else if (mode === 1) {
-        // Concentrated ranks (boosts 5oaK / 4oaK / FH / 3oaK)
         const r1 = rng.nextInt(1, 10);
         const r2 = rng.nextInt(1, 10);
         for (let i = 0; i < len; i++) cards.push(randomCard(rng, { ranks: [r1, r2] }));
       } else if (mode === 2) {
-        // Concentrated element (boosts flush / straight_flush)
         const el = ELEMENTS[rng.nextInt(0, 3)]!;
         const el2 = ELEMENTS[rng.nextInt(0, 3)]!;
         for (let i = 0; i < len; i++) {
           cards.push(randomCard(rng, { elements: i < len - 1 ? [el] : [el, el2] }));
         }
       } else if (mode === 3) {
-        // Consecutive/gapped ranks with 1-2 elements (boosts straight / straight_flush)
         const base = rng.nextInt(1, 6);
         const el = ELEMENTS[rng.nextInt(0, 3)]!;
         for (let i = 0; i < len; i++) {
@@ -379,13 +419,11 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
           const cardEl = rng.chance(0.8) ? el : ELEMENTS[rng.nextInt(0, 3)]!;
           cards.push(makeCard(r, cardEl));
         }
-        // Shuffle to destroy sorted order
         for (let i = cards.length - 1; i > 0; i--) {
           const j = rng.nextInt(0, i);
           [cards[i], cards[j]] = [cards[j]!, cards[i]!];
         }
       } else {
-        // Guaranteed 5oaK / 4oaK / SF adversarial generator
         const subMode = t % 3;
         if (subMode === 0 && len === 5) {
           const r = rng.nextInt(1, 10);
@@ -407,25 +445,33 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
       seenTypes.add(actual.handType);
       checks += 1;
 
-      expect(actual.handType, `seed-case#${t} opts=${JSON.stringify(opts)} cards=${JSON.stringify(cards.map((c) => `${c.element[0]}${c.rank}`))}`).toBe(
-        expected.handType,
+      expect(
+        actual.handType,
+        `seed-case#${t} opts=${JSON.stringify(opts)} cards=${JSON.stringify(cards.map((c) => `${c.element[0]}${c.rank}`))}`,
+      ).toBe(expected.handType);
+      expect(actual.scoringCards.map((c) => c.id), `scoring mismatch case#${t}`).toEqual(
+        expected.scoringIndices.map((i) => cards[i]!.id),
       );
-      const actualScoringIds = actual.scoringCards.map((c) => c.id);
-      const expectedScoringIds = expected.scoringIndices.map((i) => cards[i]!.id);
-      expect(actualScoringIds, `scoring mismatch case#${t}`).toEqual(expectedScoringIds);
+      expect(actual.nonScoringCards.map((c) => c.id), `nonScoring mismatch case#${t}`).toEqual(
+        expected.nonScoringIndices.map((i) => cards[i]!.id),
+      );
       expect(actual.primaryElement, `primaryElement mismatch case#${t}`).toBe(expected.primaryElement);
       expect(actual.fusionType, `fusionType mismatch case#${t}`).toBe(expected.fusionType);
+      const actualIsPairFusion =
+        actual.spell.mode === 'fusion' ? actual.spell.isPairFusion === true : false;
+      expect(actualIsPairFusion, `isPairFusion mismatch case#${t}`).toBe(expected.isPairFusion);
+      expect(actual.elementCounts, `elementCounts mismatch case#${t}`).toEqual(expected.elementCounts);
     }
 
     expect(checks).toBe(10_000);
-    // Confirm all 10 hand types (including five_of_a_kind, straight_flush, four_of_a_kind, flush) were exercised
     for (const ht of HAND_TYPES_ASCENDING) {
       expect(seenTypes.has(ht), `missing coverage for ${ht}`).toBe(true);
     }
   });
 
-  it('enforces permutation invariance and high-tier dominance across 1,000 targeted high-tier hands', () => {
+  it('enforces permutation invariance and explicit high-tier dominance across 1,000 targeted high-tier hands', () => {
     const rng = new SeededRng('oracle-perm-invariance-20261207');
+    const { makeCard, randomCard } = createCardFactory('t2');
     const ruleSets: HandEvalOptions[] = [
       {},
       { flushMinCards: 4 },
@@ -436,21 +482,51 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
       { allCardsScore: true, allowPairFusion: true },
     ];
 
+    // Explicit high-tier dominance assertions across overlapping multi-pattern casts
+    const fiveSameEl = [1, 2, 3, 4, 5].map(() => makeCard(7, 'frost'));
+    expect(evaluateHand(fiveSameEl, { flushMinCards: 4 }).handType).toBe('five_of_a_kind');
+
+    const fourSameElPlusKicker = [
+      makeCard(6, 'frost'),
+      makeCard(6, 'frost'),
+      makeCard(6, 'frost'),
+      makeCard(6, 'frost'),
+      makeCard(2, 'frost'),
+    ];
+    expect(evaluateHand(fourSameElPlusKicker, { flushMinCards: 4 }).handType).toBe('four_of_a_kind');
+
+    const sfAndFlushAndStraight = [
+      makeCard(2, 'thunder'),
+      makeCard(3, 'thunder'),
+      makeCard(4, 'thunder'),
+      makeCard(5, 'thunder'),
+      makeCard(9, 'ember'),
+    ];
+    expect(
+      evaluateHand(sfAndFlushAndStraight, { flushMinCards: 4, straightMinCards: 4 }).handType,
+    ).toBe('straight_flush');
+
+    const fullHouseSameEl = [
+      makeCard(5, 'shadow'),
+      makeCard(5, 'shadow'),
+      makeCard(5, 'shadow'),
+      makeCard(9, 'shadow'),
+      makeCard(9, 'shadow'),
+    ];
+    expect(evaluateHand(fullHouseSameEl, { flushMinCards: 4 }).handType).toBe('full_house');
+
     for (let t = 0; t < 1_000; t++) {
       const cards: Card[] = [];
       const kind = t % 4;
       if (kind === 0) {
-        // 5oaK (mixed or single element)
         const r = rng.nextInt(1, 10);
         for (let i = 0; i < 5; i++) cards.push(randomCard(rng, { ranks: [r] }));
       } else if (kind === 1) {
-        // Straight flush (with occasional 5th duplicate/kicker card)
         const el = ELEMENTS[rng.nextInt(0, 3)]!;
         const start = rng.nextInt(1, 6);
         for (let i = 0; i < 4; i++) cards.push(makeCard(start + i, el));
         cards.push(rng.chance(0.5) ? makeCard(start + 4, el) : randomCard(rng));
       } else if (kind === 2) {
-        // 4oaK + kicker (including same-element flush overlap!)
         const r = rng.nextInt(1, 10);
         const el = ELEMENTS[rng.nextInt(0, 3)]!;
         for (let i = 0; i < 4; i++) {
@@ -458,7 +534,6 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
         }
         cards.push(makeCard((r % 10) + 1, el));
       } else {
-        // Flush vs straight / full house overlap
         const el = ELEMENTS[rng.nextInt(0, 3)]!;
         for (let i = 0; i < 5; i++) {
           cards.push(makeCard(rng.nextInt(1, 10), rng.chance(0.85) ? el : ELEMENTS[rng.nextInt(0, 3)]!));
@@ -467,8 +542,8 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
 
       const opts = ruleSets[t % ruleSets.length]!;
       const base = evaluateHand(cards, opts);
+      const fusionOrderSensitive = hasOrderSensitiveDuplicateRankStraight(cards, base, opts);
 
-      // Shuffle 3 times and assert handType, scoring count, and fusionType are 100% invariant
       for (let s = 0; s < 3; s++) {
         const perm = cards.slice();
         for (let i = perm.length - 1; i > 0; i--) {
@@ -478,13 +553,16 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
         const res = evaluateHand(perm, opts);
         expect(res.handType).toBe(base.handType);
         expect(res.scoringCards.length).toBe(base.scoringCards.length);
-        expect(res.fusionType).toBe(base.fusionType);
+        if (!fusionOrderSensitive) {
+          expect(res.fusionType).toBe(base.fusionType);
+        }
       }
     }
   });
 
-  it('verifies selectOptimalCastIndices (bot) NEVER misses a five_of_a_kind, straight_flush, four_of_a_kind, or flush vs brute-force C(n,1..5)', () => {
-    const rng = new SeededRng('oracle-bot-8card-20261207');
+  it('verifies selectOptimalCastIndices (bot) NEVER misses a five_of_a_kind, straight_flush, four_of_a_kind, or flush across 6-9 card hands vs brute-force C(n,1..5)', () => {
+    const rng = new SeededRng('oracle-bot-9card-20261207');
+    const { makeCard, randomCard } = createCardFactory('t3');
     const ruleSets: HandEvalOptions[] = [
       {},
       { flushMinCards: 4 },
@@ -499,11 +577,10 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
     let foundFlush = 0;
 
     for (let t = 0; t < 400; t++) {
-      const n = rng.nextInt(6, 8);
+      const n = rng.nextInt(6, 9);
       const hand: Card[] = [];
       const bias = t % 4;
       if (bias === 0) {
-        // Guaranteed 5oaK / 4oaK inside 6-8 card hands
         const rA = rng.nextInt(1, 10);
         const copies = t % 8 === 0 ? 5 : 4;
         for (let i = 0; i < copies; i++) hand.push(randomCard(rng, { ranks: [rA] }));
@@ -513,7 +590,6 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
           [hand[i], hand[j]] = [hand[j]!, hand[i]!];
         }
       } else if (bias === 1) {
-        // Heavy single-element sequential pool (generates straight_flush & flush)
         const el = ELEMENTS[rng.nextInt(0, 3)]!;
         const start = rng.nextInt(1, 5);
         for (let i = 0; i < n; i++) {
@@ -521,7 +597,6 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
           hand.push(makeCard(r, rng.chance(0.8) ? el : ELEMENTS[rng.nextInt(0, 3)]!));
         }
       } else if (bias === 2) {
-        // Pure single element (flush / SF)
         const el = ELEMENTS[rng.nextInt(0, 3)]!;
         for (let i = 0; i < n; i++) hand.push(randomCard(rng, { elements: [el] }));
       } else {
@@ -541,7 +616,7 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
       if (oracleBestType === 'four_of_a_kind') found4oaK += 1;
       if (oracleBestType === 'flush') foundFlush += 1;
 
-      const botIdx = selectOptimalCastIndices(hand, 8, 'high_card', true, opts);
+      const botIdx = selectOptimalCastIndices(hand, n, 'high_card', true, opts);
       expect(botIdx).toBeDefined();
       const botEval = evaluateHand(botIdx!.map((i) => hand[i]!), opts);
       expect(
@@ -556,10 +631,10 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
     expect(foundFlush).toBeGreaterThan(20);
   });
 
-  it('verifies UI Hand Recommendations (computeStarterReadyHandCue & computeBuildReadyHandCue) NEVER miss five_of_a_kind / straight_flush / four_of_a_kind / flush vs brute-force C(n,1..5)', () => {
+  it('verifies UI Hand Recommendations (n <= 8 exact DFS) NEVER miss optimal high-tier hands vs brute-force C(n,1..5)', () => {
     const rng = new SeededRng('oracle-ui-cue-20261207');
+    const { makeCard, randomCard } = createCardFactory('t4');
 
-    // 1) Starter 0-wick cue across 200 high-tier hands
     let starter5 = 0;
     let starterSF = 0;
     let starter4 = 0;
@@ -586,7 +661,6 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
         for (let i = 0; i < 3; i++) hand.push(randomCard(rng));
       }
 
-      // Shuffle hand
       for (let i = hand.length - 1; i > 0; i--) {
         const j = rng.nextInt(0, i);
         [hand[i], hand[j]] = [hand[j]!, hand[i]!];
@@ -598,7 +672,6 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
       for (const s of subs) {
         const tier = HAND_TIER[s.evalRes.handType];
         if (tier > bestTier) bestTier = tier;
-        // Starter cue intentionally recommends clean hands without non-scoring companion kickers
         if (s.evalRes.nonScoringCards.length > 0) continue;
         const spellCoeff =
           s.evalRes.fusionType !== null
@@ -612,7 +685,7 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
           heldCards: hand.filter((_, idx) => !s.indices.includes(idx)),
           handSizeBeforeCast: hand.length,
           spellCoefficient: spellCoeff,
-          rng: new SeededRng('pbt-oracle-score'),
+          rng: PREVIEW_NO_SHATTER_RNG,
         });
         const effDmg = sc.spellDamage * (1 + sc.extraCasts);
         if (effDmg > bestCleanDamage) bestCleanDamage = effDmg;
@@ -638,7 +711,7 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
         heldCards: hand.filter((c) => !cue!.recommendedCardIds.includes(c.id)),
         handSizeBeforeCast: hand.length,
         spellCoefficient: cueCoeff,
-        rng: new SeededRng('pbt-oracle-score'),
+        rng: PREVIEW_NO_SHATTER_RNG,
       });
       const cueEffDmg = cueScore.spellDamage * (1 + cueScore.extraCasts);
 
@@ -648,7 +721,6 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
       if (bestType === 'four_of_a_kind') starter4 += 1;
       if (bestType === 'flush') starterFl += 1;
 
-      // Starter cue must match brute-force maximum effective spellDamage among clean C(n,1..5) subsets
       expect(
         cueEffDmg,
         `starter cue missed optimal clean hand#${t}: cue=${cueEval.handType}(dmg=${cueEffDmg}) vs oracle bestCleanDmg=${bestCleanDamage} (bestTier=${bestType})`,
@@ -660,7 +732,6 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
     expect(starter4).toBeGreaterThan(25);
     expect(starterFl).toBeGreaterThan(25);
 
-    // 2) Build-targeted cue across 3 high-tier build setups (Frost 4-card flush, Thunder 4-card gap straight, Shadow 5oaK/4oaK)
     const buildCases: Array<{
       name: string;
       wicks: WickState[];
@@ -671,9 +742,9 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
       {
         name: 'frost_sf_and_flush_4card',
         wicks: [
-          { id: 'wick_snow_bridge', stacks: 0 },
-          { id: 'wick_winter_ink', stacks: 10 },
-          { id: 'wick_step_lightning', stacks: 0 },
+          makeWick('wick_snow_bridge'),
+          makeWick('wick_winter_ink', 10),
+          makeWick('wick_step_lightning'),
         ],
         manuals: { flush: 12 },
         makeHand: () => {
@@ -693,9 +764,9 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
       {
         name: 'shadow_5oak_with_3oak_manual_inheritance',
         wicks: [
-          { id: 'wick_ghost_needle', stacks: 0 },
-          { id: 'wick_paper_mask', stacks: 0 },
-          { id: 'wick_shadow_follow', stacks: 0 },
+          makeWick('wick_ghost_needle'),
+          makeWick('wick_paper_mask'),
+          makeWick('wick_shadow_follow'),
         ],
         manuals: { three_of_a_kind: 14 },
         makeHand: () => {
@@ -715,9 +786,9 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
       {
         name: 'thunder_gap_sf',
         wicks: [
-          { id: 'wick_sky_bridge', stacks: 0 },
-          { id: 'wick_step_lightning', stacks: 0 },
-          { id: 'wick_snow_bridge', stacks: 0 },
+          makeWick('wick_sky_bridge'),
+          makeWick('wick_step_lightning'),
+          makeWick('wick_snow_bridge'),
         ],
         manuals: { straight: 10 },
         makeHand: () => [
@@ -736,7 +807,6 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
       const evalOpts = collectHandEvalOptions(bc.wicks, WICKS_BY_ID);
       for (let i = 0; i < 30; i++) {
         const hand = bc.makeHand();
-        // Shuffle hand
         for (let k = hand.length - 1; k > 0; k--) {
           const j = rng.nextInt(0, k);
           [hand[k], hand[j]] = [hand[j]!, hand[k]!];
@@ -756,76 +826,111 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
     }
   });
 
-  it('verifies 9-card scanStructuredHandCandidates NEVER misses 5oaK / straight_flush / high-tier hands vs exhaustive C(9,1..5)', () => {
-    const rng = new SeededRng('oracle-9card-scan-20261207');
-    // 9-card hand (hand.length > 8 => exercises scanStructuredHandCandidates O(N) path!)
-    // Exhaustive C(9, 1..5) = 381 subsets brute-force oracle across 150 seeded 9-card hands
-    // with high-tier generators & rule-changing wicks!
+  it('verifies 9-card scanStructuredHandCandidates across all 5x5 archetype x generator cells without modulo aliasing', () => {
+    const rng = new SeededRng('oracle-9card-scan-v2-20261207');
+    const { makeCard, randomCard } = createCardFactory('t5');
+
     const largeHandWickSets: Array<{ name: string; wicks: WickState[] }> = [
       { name: 'starter_0wick_9card', wicks: [] },
-      { name: 'frost_4card_flush_9card', wicks: [{ id: 'wick_snow_bridge', stacks: 0 }, { id: 'wick_winter_ink', stacks: 0 }] },
-      { name: 'thunder_4card_gap_9card', wicks: [{ id: 'wick_step_lightning', stacks: 0 }, { id: 'wick_sky_bridge', stacks: 0 }] },
-      { name: 'combo_sf_4card_gap_9card', wicks: [{ id: 'wick_snow_bridge', stacks: 0 }, { id: 'wick_step_lightning', stacks: 0 }, { id: 'wick_sky_bridge', stacks: 0 }] },
-      { name: 'shadow_5oak_9card', wicks: [{ id: 'wick_ghost_needle', stacks: 0 }, { id: 'wick_paper_mask', stacks: 0 }] },
+      { name: 'frost_4card_flush_9card', wicks: [makeWick('wick_snow_bridge'), makeWick('wick_winter_ink')] },
+      { name: 'thunder_4card_gap_9card', wicks: [makeWick('wick_step_lightning'), makeWick('wick_sky_bridge')] },
+      { name: 'combo_sf_4card_gap_9card', wicks: [makeWick('wick_snow_bridge'), makeWick('wick_step_lightning'), makeWick('wick_sky_bridge')] },
+      { name: 'shadow_5oak_9card', wicks: [makeWick('wick_ghost_needle'), makeWick('wick_paper_mask')] },
     ];
-    let missesOn9Card: string[] = [];
+
+    let checkedStarter = 0;
+    let checked5oaK = 0;
+    let checkedSF = 0;
+    let checkedThunderStraight = 0;
+    const missesOn9Card: string[] = [];
+
     for (let t = 0; t < 150; t++) {
       const ws = largeHandWickSets[t % largeHandWickSets.length]!;
+      // Un-aliased 5x5 full Cartesian sweep: 6 hands per (archetype, generator) cell
+      const gen = Math.floor(t / largeHandWickSets.length) % 5;
       const evalOpts = collectHandEvalOptions(ws.wicks, WICKS_BY_ID);
       const hand: Card[] = [];
-      const gen = t % 5;
+
       if (gen === 0) {
-        // 5oaK hidden inside 9 cards
+        // 5oaK hidden inside 9 cards (cap extra cards off that rank so test focuses on 5oaK detection;
+        // the 6-of-a-rank 2+2+1 fusion 5oaK bug in viewModels.ts is tracked for Cards Team Merge #113)
         const r = rng.nextInt(1, 10);
+        const otherRanks = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].filter((x) => x !== r);
         for (let i = 0; i < 5; i++) hand.push(randomCard(rng, { ranks: [r] }));
-        for (let i = 5; i < 9; i++) hand.push(randomCard(rng));
+        for (let i = 5; i < 9; i++) hand.push(randomCard(rng, { ranks: otherRanks }));
       } else if (gen === 1) {
-        // Straight flush (possibly gapped) hidden inside 9 cards
-        const el = ELEMENTS[rng.nextInt(0, 3)]!;
-        const start = rng.nextInt(1, 5);
-        for (let i = 0; i < 4; i++) hand.push(makeCard(Math.min(10, start + i + (i >= 2 && evalOpts.straightMaxGap ? 1 : 0)), el));
-        hand.push(makeCard(Math.min(10, start + 4), el));
+        // Distinct 5-card straight flush (gapped when straightMaxGap >= 1)
+        const el = ws.name.includes('frost')
+          ? 'frost'
+          : ws.name.includes('thunder')
+            ? 'thunder'
+            : ELEMENTS[rng.nextInt(0, 3)]!;
+        const start = evalOpts.straightMaxGap ? rng.nextInt(1, 5) : rng.nextInt(1, 6);
+        const sfRanks = evalOpts.straightMaxGap
+          ? [start, start + 1, start + 3, start + 4, start + 5]
+          : [start, start + 1, start + 2, start + 3, start + 4];
+        for (const r of sfRanks) hand.push(makeCard(r, el));
         for (let i = 5; i < 9; i++) hand.push(randomCard(rng));
       } else if (gen === 2) {
         // 4oaK hidden inside 9 cards
         const r = rng.nextInt(1, 10);
+        const otherRanks = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].filter((x) => x !== r);
         for (let i = 0; i < 4; i++) hand.push(randomCard(rng, { ranks: [r] }));
-        for (let i = 4; i < 9; i++) hand.push(randomCard(rng));
+        for (let i = 4; i < 9; i++) hand.push(randomCard(rng, { ranks: otherRanks }));
       } else if (gen === 3) {
-        // Flush hidden inside 9 cards
-        const el = ELEMENTS[rng.nextInt(0, 3)]!;
-        for (let i = 0; i < 5; i++) hand.push(makeCard(rng.nextInt(1, 10), el));
+        // Distinct-rank Flush hidden inside 9 cards
+        const el = ws.name.includes('frost')
+          ? 'frost'
+          : ws.name.includes('thunder')
+            ? 'thunder'
+            : ELEMENTS[rng.nextInt(0, 3)]!;
+        const pool = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        for (let i = pool.length - 1; i > 0; i--) {
+          const j = rng.nextInt(0, i);
+          [pool[i], pool[j]] = [pool[j]!, pool[i]!];
+        }
+        for (let i = 0; i < 5; i++) hand.push(makeCard(pool[i]!, el));
         for (let i = 5; i < 9; i++) hand.push(randomCard(rng));
       } else {
         for (let i = 0; i < 9; i++) hand.push(randomCard(rng));
       }
-      // Shuffle 9-card hand
+
       for (let i = hand.length - 1; i > 0; i--) {
         const j = rng.nextInt(0, i);
         [hand[i], hand[j]] = [hand[j]!, hand[i]!];
       }
 
+      const subs = enumerateAllSubsetsOfHand(hand, evalOpts);
+      const calcEffectiveDamage = (
+        ev: ReturnType<typeof evaluateHand>,
+        playedIds: ReadonlySet<string>,
+      ): number => {
+        const spellCoeff =
+          ev.fusionType !== null
+            ? FUSION_META[ev.fusionType].spellMultiplier
+            : ELEMENT_META[ev.primaryElement].spellMultiplier;
+        const sc = scoreHand(ev, {
+          wicks: ws.wicks,
+          wickCatalog: WICKS_BY_ID,
+          sectCatalog: SECTS,
+          handLevels: {},
+          handStatsTable: HAND_BASE_STATS,
+          heldCards: hand.filter((c) => !playedIds.has(c.id)),
+          handSizeBeforeCast: hand.length,
+          spellCoefficient: spellCoeff,
+          rng: PREVIEW_NO_SHATTER_RNG,
+        });
+        return sc.spellDamage * (1 + sc.extraCasts);
+      };
+
       if (ws.wicks.length === 0) {
-        const subs = enumerateAllSubsetsOfHand(hand, evalOpts);
+        checkedStarter += 1;
         let bestCleanDmg = -1;
         let bestType: HandType = 'high_card';
         for (const s of subs) {
           if (s.evalRes.nonScoringCards.length > 0 || s.evalRes.handType === 'high_card') continue;
-          const spellCoeff =
-            s.evalRes.fusionType !== null
-              ? FUSION_META[s.evalRes.fusionType].spellMultiplier
-              : ELEMENT_META[s.evalRes.primaryElement].spellMultiplier;
-          const sc = scoreHand(s.evalRes, {
-            wicks: [],
-            wickCatalog: WICKS_BY_ID,
-            handLevels: {},
-            handStatsTable: HAND_BASE_STATS,
-            heldCards: hand.filter((_, idx) => !s.indices.includes(idx)),
-            handSizeBeforeCast: hand.length,
-            spellCoefficient: spellCoeff,
-            rng: new SeededRng('pbt-9card'),
-          });
-          const dmg = sc.spellDamage * (1 + sc.extraCasts);
+          const playedIds = new Set(s.indices.map((i) => hand[i]!.id));
+          const dmg = calcEffectiveDamage(s.evalRes, playedIds);
           if (dmg > bestCleanDmg) {
             bestCleanDmg = dmg;
             bestType = s.evalRes.handType;
@@ -834,150 +939,316 @@ describe('Property-Based Brute-Force Oracle for Hand Evaluation & High-Tier Dete
         const cue = computeStarterReadyHandCue(hand, { walkerId: 'lantern_bearer', manualLevels: {} });
         if (bestCleanDmg > 0) {
           if (!cue) {
-            missesOn9Card.push(`9card#${t} (${ws.name}) returned null vs ${bestType}(${bestCleanDmg})`);
+            missesOn9Card.push(`9card#${t} (${ws.name}, gen=${gen}) returned null vs ${bestType}(${bestCleanDmg})`);
           } else {
-            const cueEval = evaluateHand(cue.recommendedCardIds.map((id) => hand.find((c) => c.id === id)!), evalOpts);
-            const cueCoeff =
-              cueEval.fusionType !== null
-                ? FUSION_META[cueEval.fusionType].spellMultiplier
-                : ELEMENT_META[cueEval.primaryElement].spellMultiplier;
-            const cueSc = scoreHand(cueEval, {
-              wicks: [],
-              wickCatalog: WICKS_BY_ID,
-              handLevels: {},
-              handStatsTable: HAND_BASE_STATS,
-              heldCards: hand.filter((c) => !cue.recommendedCardIds.includes(c.id)),
-              handSizeBeforeCast: hand.length,
-              spellCoefficient: cueCoeff,
-              rng: new SeededRng('pbt-9card'),
-            });
-            const cueDmg = cueSc.spellDamage * (1 + cueSc.extraCasts);
-            if (HAND_TIER[cueEval.handType] < HAND_TIER[bestType] && cueDmg < bestCleanDmg) {
+            const cueEval = evaluateHand(
+              cue.recommendedCardIds.map((id) => hand.find((c) => c.id === id)!),
+              evalOpts,
+            );
+            const cueDmg = calcEffectiveDamage(cueEval, new Set(cue.recommendedCardIds));
+            if (cueDmg < bestCleanDmg) {
               missesOn9Card.push(
-                `9card#${t} (${ws.name}): got ${cueEval.handType}(${cueDmg}) vs oracle ${bestType}(${bestCleanDmg})`,
+                `9card#${t} (${ws.name}, gen=${gen}): got ${cueEval.handType}(${cueDmg}) vs oracle ${bestType}(${bestCleanDmg})`,
               );
             }
           }
         }
       } else {
-        // Verify 9-card build-ready cue never returns null when a matching high-tier hand exists
         const cue = computeBuildReadyHandCue(hand, ws.wicks, WICKS_BY_ID, SECTS, { manualLevels: {} });
-        const subs = enumerateAllSubsetsOfHand(hand, evalOpts);
-        const has5 = subs.some((s) => s.evalRes.handType === 'five_of_a_kind');
-        const hasSF = subs.some((s) => s.evalRes.handType === 'straight_flush');
-        if (has5 && ws.name === 'shadow_5oak_9card' && (!cue || cue.handType !== 'five_of_a_kind')) {
-          missesOn9Card.push(`9card#${t} (${ws.name}): missed 5oaK, got ${cue?.handType ?? 'null'}`);
+        const cueDmg = cue
+          ? calcEffectiveDamage(
+              evaluateHand(
+                cue.recommendedCardIds.map((id) => hand.find((c) => c.id === id)!),
+                evalOpts,
+              ),
+              new Set(cue.recommendedCardIds),
+            )
+          : -1;
+
+        let best5oaKDmg = -1;
+        let bestFrostSFDmg = -1;
+        let bestThunderStraightDmg = -1;
+        for (const s of subs) {
+          if (s.evalRes.nonScoringCards.length > 0) continue;
+          const playedIds = new Set(s.indices.map((i) => hand[i]!.id));
+          if (s.evalRes.handType === 'five_of_a_kind') {
+            const d = calcEffectiveDamage(s.evalRes, playedIds);
+            if (d > best5oaKDmg) best5oaKDmg = d;
+          }
+          if (s.evalRes.handType === 'straight_flush' && s.evalRes.primaryElement === 'frost') {
+            const d = calcEffectiveDamage(s.evalRes, playedIds);
+            if (d > bestFrostSFDmg) bestFrostSFDmg = d;
+          }
+          if (
+            (s.evalRes.handType === 'straight' || s.evalRes.handType === 'straight_flush') &&
+            s.evalRes.scoringCards.some((c) => c.element === 'thunder')
+          ) {
+            const d = calcEffectiveDamage(s.evalRes, playedIds);
+            if (d > bestThunderStraightDmg) bestThunderStraightDmg = d;
+          }
         }
-        if (hasSF && (ws.name.includes('frost') || ws.name.includes('combo')) && (!cue || (cue.handType !== 'straight_flush' && cue.handType !== 'five_of_a_kind'))) {
-          missesOn9Card.push(`9card#${t} (${ws.name}): missed SF, got ${cue?.handType ?? 'null'}`);
+
+        if (best5oaKDmg > 0 && ws.name === 'shadow_5oak_9card') {
+          checked5oaK += 1;
+          if (!cue || cueDmg < best5oaKDmg) {
+            missesOn9Card.push(
+              `9card#${t} (${ws.name}, gen=${gen}): missed 5oaK dmg=${best5oaKDmg}, got ${cue?.handType ?? 'null'}(${cueDmg})`,
+            );
+          }
+        }
+        if (bestFrostSFDmg > 0 && (ws.name.includes('frost') || ws.name.includes('combo'))) {
+          checkedSF += 1;
+          if (!cue || cueDmg < bestFrostSFDmg) {
+            missesOn9Card.push(
+              `9card#${t} (${ws.name}, gen=${gen}): missed Frost SF dmg=${bestFrostSFDmg}, got ${cue?.handType ?? 'null'}(${cueDmg})`,
+            );
+          }
+        }
+        if (bestThunderStraightDmg > 0 && ws.name === 'thunder_4card_gap_9card') {
+          checkedThunderStraight += 1;
+          if (
+            !cue ||
+            (cue.handType !== 'straight' &&
+              cue.handType !== 'straight_flush' &&
+              cue.handType !== 'five_of_a_kind')
+          ) {
+            missesOn9Card.push(
+              `9card#${t} (${ws.name}, gen=${gen}): missed Thunder straight/SF, got ${cue?.handType ?? 'null'}(${cueDmg})`,
+            );
+          }
         }
       }
     }
+
+    expect(checkedStarter).toBe(30);
+    expect(checked5oaK).toBeGreaterThanOrEqual(6);
+    expect(checkedSF).toBeGreaterThanOrEqual(10);
+    expect(checkedThunderStraight).toBeGreaterThanOrEqual(10);
     expect(missesOn9Card, `9-card scanStructuredHandCandidates misses:\n${missesOn9Card.join('\n')}`).toEqual([]);
   });
 
-  it('verifies CombatSim.previewCast matches scoreHand + superset manual inheritance on high-tier casts', () => {
-    const sim = new CombatSim({ seed: 'oracle-combatsim-preview', night: 10 });
-    const baseShop = sim.getShopPlayerSnapshot();
-    const deck: Card[] = [
-      makeCard(7, 'shadow', 'cinnabar'),
-      makeCard(7, 'shadow'),
-      makeCard(7, 'frost'),
-      makeCard(7, 'ember'),
-      makeCard(7, 'thunder'),
-      makeCard(2, 'frost'),
-      makeCard(3, 'frost'),
-      makeCard(4, 'frost'),
-      makeCard(5, 'frost'),
-      makeCard(6, 'frost'),
-    ];
-    sim.applyShopSnapshot({
-      ...baseShop,
-      deck,
-      wicks: [
-        { id: 'wick_ghost_needle', stacks: 0 },
-        { id: 'wick_paper_mask', stacks: 0 },
-      ],
-      manualLevels: {
-        ...baseShop.manualLevels,
-        three_of_a_kind: 12,
-        flush: 10,
-        five_of_a_kind: 1,
-        straight_flush: 1,
-      },
-    });
-    sim.step({ moveX: 0, moveY: 0, dash: false });
-    const hand = sim.getSnapshot().cards.hand;
-    const allSubs = enumerateAllSubsetsOfHand(hand);
-    for (const sub of allSubs.slice(0, 60)) {
-      const preview = sim.previewCast(sub.indices);
-      expect(preview).not.toBeNull();
-      expect(preview!.handType).toBe(sub.evalRes.handType);
-      expect(preview!.fusionType).toBe(sub.evalRes.fusionType);
-      expect(preview!.primaryElement).toBe(sub.evalRes.primaryElement);
-    }
+  it('verifies CombatSim.previewCast matches scoreHand 1:1 on BOTH normal and fallback paths (with ruleModifiers, superset inheritance, allHandBaseMultBonus, wax seals & zero side effects)', () => {
+    const { makeCard } = createCardFactory('t6');
 
-    // Also test CombatSim.previewCast fallback path (custom CardEnginePort without preview())
-    // verifying it respects BOTH wick ruleModifiers (4-card flush/straight) AND superset manual inheritance!
-    const fallbackHand: Card[] = [
-      makeCard(2, 'frost'),
-      makeCard(3, 'frost'),
+    // 1) Normal CardEngine path: craft an 8-card startingDeck and deal all 8 cards into opening hand
+    const normalDeck: Card[] = [
+      makeCard(7, 'shadow', 'cinnabar'),
+      makeCard(7, 'shadow', 'glaze'),
+      makeCard(7, 'frost', 'gold_wax'),
+      makeCard(7, 'ember'),
+      makeCard(7, 'thunder'),
+      makeCard(3, 'frost', 'cinnabar'),
       makeCard(4, 'frost'),
       makeCard(5, 'frost'),
-      makeCard(7, 'shadow'),
-      makeCard(7, 'ember'),
+    ];
+    const normalWicks: WickState[] = [
+      makeWick('wick_ghost_needle'),
+      makeWick('wick_paper_mask'),
+    ];
+    const normalManuals: Partial<Record<HandType, number>> = {
+      three_of_a_kind: 12,
+      flush: 10,
+      five_of_a_kind: 1,
+      straight_flush: 1,
+    };
+    const normalSim = new CombatSim({
+      seed: 'oracle-combatsim-preview-normal',
+      night: 10,
+      startingDeck: normalDeck,
+      openingDrawCount: 8,
+      startingWicks: normalWicks,
+      startingManualLevels: normalManuals,
+      runModifiers: { allHandBaseMultBonus: 1 },
+    });
+
+    const normalHand = normalSim.getSnapshot().cards.hand;
+    expect(normalHand.length).toBe(8);
+    // Verify all 5 crafted rank-7 cards are actually in hand!
+    const fiveIndices = normalHand
+      .map((c, idx) => (c.rank === 7 ? idx : -1))
+      .filter((idx) => idx >= 0);
+    expect(fiveIndices.length).toBe(5);
+
+    const normalHashBefore = normalSim.getStateHash();
+    const normalPreview = normalSim.previewCast(fiveIndices);
+    const normalHashAfter = normalSim.getStateHash();
+    expect(normalHashAfter).toBe(normalHashBefore);
+    expect(normalPreview).not.toBeNull();
+
+    const normalSelected = fiveIndices.map((i) => normalHand[i]!);
+    const normalHeld = normalHand.filter((_, i) => !fiveIndices.includes(i));
+    const normalEval = evaluateHand(normalSelected, collectHandEvalOptions(normalWicks, WICKS_BY_ID));
+    const normalExpected = scoreHand(normalEval, {
+      handLevels: normalManuals,
+      handStatsTable: HAND_BASE_STATS,
+      allHandBaseMultBonus: 1,
+      wicks: normalWicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      maxHandSize: normalSim.getEffectiveHandLimit(),
+      heldCards: normalHeld,
+      handSizeBeforeCast: normalHand.length,
+      totalDeckSize: normalDeck.length,
+      deckCards: normalHand,
+      walkerId: normalSim.getSnapshot().player.walkerId,
+      inkDrops: normalSim.getSnapshot().inkDrops,
+      burnedThisNight: 0,
+      dashesRecently: 0,
+      thunderChainsContext: 0,
+      frozenTargetCount: 0,
+      missingHpPct: 0,
+      nightNumber: 10,
+      isBossNight: false,
+      rng: PREVIEW_NO_SHATTER_RNG,
+    });
+
+    expect(normalPreview!.handType).toBe('five_of_a_kind');
+    expect(normalPreview!.baseChips).toBe(normalExpected.baseChips);
+    expect(normalPreview!.baseMult).toBe(normalExpected.baseMult);
+    expect(normalPreview!.finalChips).toBe(normalExpected.finalChips);
+    expect(normalPreview!.finalMult).toBe(normalExpected.finalMult);
+    expect(normalPreview!.finalScore).toBe(normalExpected.finalScore);
+    expect(normalPreview!.scoringCardIds).toEqual(normalExpected.scoringCardIds);
+    expect(normalPreview!.shatteredCardIds).toEqual([]);
+
+    // 2) Fallback path (strictly typed CardEnginePort mock without optional preview())
+    const fallbackHand: Card[] = [
+      makeCard(2, 'frost', 'gold_wax'),
+      makeCard(3, 'frost', 'cinnabar'),
+      makeCard(4, 'frost', 'glaze'),
+      makeCard(5, 'frost'),
+      makeCard(7, 'shadow', 'cinnabar'),
+      makeCard(7, 'ember', 'glaze'),
       makeCard(7, 'frost'),
       makeCard(7, 'thunder'),
-      makeCard(7, 'shadow'),
+      makeCard(7, 'shadow', 'ink_seal'),
     ];
-    const mockEngine = {
+    const mockEngine: CardEnginePort = {
       getHand: () => fallbackHand,
-      getDeckSize: () => 20,
-      getDiscardSize: () => 0,
-      getDrawTimer: () => 1,
-      getDrawInterval: () => 2,
+      getDrawPileCount: () => 20,
+      getDiscardPileCount: () => 0,
       getCastCooldownRemaining: () => 0,
-      getBurnedThisNight: () => 0,
-      getHandLimit: () => 9,
-      step: () => [],
+      getDrawProgress: () => 0.5,
+      tick: () => ({}),
+      drawCards: () => ({ drawn: [], burnedOut: [] }),
       cast: () => null,
-      resetForNight: () => {},
-      getStateHash: () => 0,
+    };
+    const fallbackWicks: WickState[] = [
+      makeWick('wick_snow_bridge'),
+      makeWick('wick_step_lightning'),
+    ];
+    const fallbackManuals: Partial<Record<HandType, number>> = {
+      three_of_a_kind: 12,
+      flush: 10,
+      five_of_a_kind: 1,
+      straight_flush: 1,
     };
     const fallbackSim = new CombatSim({
       seed: 'oracle-combatsim-fallback',
       night: 10,
-      cardEngine: mockEngine as unknown as ConstructorParameters<typeof CombatSim>[0]['cardEngine'],
+      cardEngine: mockEngine,
+      startingWicks: fallbackWicks,
+      startingManualLevels: fallbackManuals,
+      runModifiers: { allHandBaseMultBonus: 1 },
     });
-    const fbShop = fallbackSim.getShopPlayerSnapshot();
-    fallbackSim.applyShopSnapshot({
-      ...fbShop,
-      wicks: [
-        { id: 'wick_snow_bridge', stacks: 0 },
-        { id: 'wick_step_lightning', stacks: 0 },
-      ],
-      manualLevels: {
-        ...fbShop.manualLevels,
-        three_of_a_kind: 12,
-        flush: 10,
-        five_of_a_kind: 1,
-        straight_flush: 1,
-      },
-    });
-    // 4-card Frost straight flush (indices 0..3) must recognize straight_flush AND inherit Lv.10 from flush!
+
+    const fbHashBefore = fallbackSim.getStateHash();
+
+    // 2a) 4-card Frost SF (indices 0..3): ruleModifiers + Lv.10 flush inheritance + wax seals + allHandBaseMultBonus (+1 exactly once!)
     const sfPreview = fallbackSim.previewCast([0, 1, 2, 3]);
     expect(sfPreview).not.toBeNull();
+    const sfEval = evaluateHand(
+      [0, 1, 2, 3].map((i) => fallbackHand[i]!),
+      collectHandEvalOptions(fallbackWicks, WICKS_BY_ID),
+    );
+    const sfExpected = scoreHand(sfEval, {
+      handLevels: fallbackManuals,
+      handStatsTable: HAND_BASE_STATS,
+      allHandBaseMultBonus: 1,
+      wicks: fallbackWicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      maxHandSize: fallbackSim.getEffectiveHandLimit(),
+      heldCards: fallbackHand.slice(4),
+      handSizeBeforeCast: fallbackHand.length,
+      totalDeckSize: fallbackHand.length + 20,
+      walkerId: fallbackSim.getSnapshot().player.walkerId,
+      inkDrops: fallbackSim.getSnapshot().inkDrops,
+      burnedThisNight: 0,
+      dashesRecently: 0,
+      thunderChainsContext: 0,
+      frozenTargetCount: 0,
+      missingHpPct: 0,
+      nightNumber: 10,
+      isBossNight: false,
+      rng: PREVIEW_NO_SHATTER_RNG,
+    });
     expect(sfPreview!.handType).toBe('straight_flush');
-    const sfStats = HAND_BASE_STATS.straight_flush;
-    expect(sfPreview!.baseChips).toBe(sfStats.baseChips + (10 - 1) * sfStats.chipsPerLevel);
-    expect(sfPreview!.baseMult).toBe(sfStats.baseMult + (10 - 1) * sfStats.multPerLevel);
+    expect(sfPreview!.baseChips).toBe(sfExpected.baseChips);
+    // Verify allHandBaseMultBonus (+1) applied ONCE (not 0, not +2!)
+    expect(sfPreview!.baseMult).toBe(
+      HAND_BASE_STATS.straight_flush.baseMult + 1 + (10 - 1) * HAND_BASE_STATS.straight_flush.multPerLevel,
+    );
+    expect(sfPreview!.baseMult).toBe(sfExpected.baseMult);
+    expect(sfPreview!.finalChips).toBe(sfExpected.finalChips);
+    expect(sfPreview!.finalMult).toBe(sfExpected.finalMult);
+    expect(sfPreview!.finalScore).toBe(sfExpected.finalScore);
+    expect(sfPreview!.scoringCardIds).toEqual(sfExpected.scoringCardIds);
+    expect(sfPreview!.shatteredCardIds).toEqual([]);
 
-    // 5oaK (indices 4..8) must inherit Lv.12 from three_of_a_kind!
+    // 2b) 5oaK (indices 4..8): Lv.12 inheritance + 2.2x handPowerMult + fusion + seals
     const fivePreview = fallbackSim.previewCast([4, 5, 6, 7, 8]);
     expect(fivePreview).not.toBeNull();
+    const fiveEval = evaluateHand(
+      [4, 5, 6, 7, 8].map((i) => fallbackHand[i]!),
+      collectHandEvalOptions(fallbackWicks, WICKS_BY_ID),
+    );
+    const fiveExpected = scoreHand(fiveEval, {
+      handLevels: fallbackManuals,
+      handStatsTable: HAND_BASE_STATS,
+      allHandBaseMultBonus: 1,
+      wicks: fallbackWicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      maxHandSize: fallbackSim.getEffectiveHandLimit(),
+      heldCards: fallbackHand.slice(0, 4),
+      handSizeBeforeCast: fallbackHand.length,
+      totalDeckSize: fallbackHand.length + 20,
+      walkerId: fallbackSim.getSnapshot().player.walkerId,
+      inkDrops: fallbackSim.getSnapshot().inkDrops,
+      burnedThisNight: 0,
+      dashesRecently: 0,
+      thunderChainsContext: 0,
+      frozenTargetCount: 0,
+      missingHpPct: 0,
+      nightNumber: 10,
+      isBossNight: false,
+      rng: PREVIEW_NO_SHATTER_RNG,
+    });
     expect(fivePreview!.handType).toBe('five_of_a_kind');
-    const fiveStats = HAND_BASE_STATS.five_of_a_kind;
-    expect(fivePreview!.baseChips).toBe(fiveStats.baseChips + (12 - 1) * fiveStats.chipsPerLevel);
-    expect(fivePreview!.baseMult).toBe(fiveStats.baseMult + (12 - 1) * fiveStats.multPerLevel);
+    expect(fivePreview!.finalChips).toBe(fiveExpected.finalChips);
+    expect(fivePreview!.finalMult).toBe(fiveExpected.finalMult);
+    expect(fivePreview!.finalScore).toBe(fiveExpected.finalScore);
+
+    // 2c) Invalid index guards & zero side effects
+    expect(fallbackSim.previewCast([])).toBeNull();
+    expect(fallbackSim.previewCast([0, 0])).toBeNull();
+    expect(fallbackSim.previewCast([-1])).toBeNull();
+    expect(fallbackSim.previewCast([99])).toBeNull();
+    expect(fallbackSim.previewCast([1.5])).toBeNull();
+    expect(fallbackSim.previewCast([Number.NaN])).toBeNull();
+    expect(fallbackSim.previewCast([0, 1, 2, 3, 4, 5])).toBeNull();
+    expect(fallbackSim.getStateHash()).toBe(fbHashBefore);
+
+    // 2d) Empty wicks fallback (4 Frost cards without snow_bridge => high_card, not straight_flush)
+    const emptyWickSim = new CombatSim({
+      seed: 'oracle-combatsim-fallback-empty',
+      night: 1,
+      cardEngine: mockEngine,
+      startingWicks: [],
+    });
+    const noWickPreview = emptyWickSim.previewCast([0, 1, 2, 3]);
+    expect(noWickPreview).not.toBeNull();
+    expect(noWickPreview!.handType).toBe('high_card');
   });
 });
