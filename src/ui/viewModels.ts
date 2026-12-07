@@ -1375,16 +1375,34 @@ function buildGroupRepsOfSize(
       }
     }
 
-    // 若能凑出 2+2 / 3+2 融合元素配比（四条/五条），构造双元素融合候选
+    // 若能凑出 2+2 / 3+2 / 2+3 / 2+2+1 融合元素配比（四条/五条），构造双元素融合候选
     if (size >= 4) {
       for (const [e1, e2] of ELEMENT_PAIRS) {
         const a1 = byEl.get(e1) ?? [];
         const a2 = byEl.get(e2) ?? [];
-        if (a1.length >= 2 && a2.length >= 2 && a1.length + a2.length >= size) {
-          const take1 = Math.min(a1.length, size - 2);
-          const take2 = size - take1;
-          if (take1 >= 2 && take2 >= 2) {
-            addRep([...a1.slice(0, take1), ...a2.slice(0, take2)]);
+        if (a1.length >= 2 && a2.length >= 2) {
+          if (a1.length + a2.length >= size) {
+            const take1 = Math.min(a1.length, size - 2);
+            const take2 = size - take1;
+            if (take1 >= 2 && take2 >= 2) {
+              addRep([...a1.slice(0, take1), ...a2.slice(0, take2)]);
+            }
+            if (size === 5 && a2.length >= 3) {
+              addRep([...a1.slice(0, 2), ...a2.slice(0, 3)]);
+            }
+          }
+          // 五条补充 2+2+1 融合（两元素各 2 张 + 第 3 元素 1 张补第 5 张，含高蜡封/不同第 3 元素代表）
+          if (size === 5) {
+            const rest = scoringSealSorted.filter((c) => c.element !== e1 && c.element !== e2);
+            if (rest.length > 0) {
+              const seenThirdEl = new Set<ElementType>();
+              for (const rc of rest) {
+                if (!seenThirdEl.has(rc.element)) {
+                  seenThirdEl.add(rc.element);
+                  addRep([...a1.slice(0, 2), ...a2.slice(0, 2), rc]);
+                }
+              }
+            }
           }
         }
       }
@@ -1395,7 +1413,7 @@ function buildGroupRepsOfSize(
 }
 
 /**
- * 覆盖全手牌（含扩手上限至 9–12+ 张，零盲区）的 O(N) 结构化候选生成器：
+ * 覆盖 10–12+ 张扩手牌（9 张及以内走精确 DFS）的 O(N) 结构化候选生成器：
  * 按点数/元素/顺子链枚举五条、同素顺子、四条、葫芦、同素、顺子（含跳顺）、三条、两对、对子及融合变体，
  * 并补充蜡封优先（琉璃 > 朱砂 > 金蜡 > 墨封 > 素纸）变体与高阶牌型降档保留子集（去重、轻量不爆炸）。
  */
@@ -1542,10 +1560,10 @@ function scanStructuredHandCandidates(
       emitCandidate(pick);
       if (elCards.length <= targetLen) return;
 
-      // 高阶牌型降档保留子集：若所选恰好构成同元素顺子且手里仍有冗余同色牌，
-      // 逐位替换冗余同色牌以产出非顺普通同素（应对 flush 高级、straight_flush 1 级诀谱倒挂）
+      // 高阶牌型降档保留子集：若所选落入同元素顺子 / 四条 / 五条 / 葫芦等非纯 flush 牌型，
+      // 通过逐位替换与点数限频切片（禁四条、禁 3+2 葫芦）产出纯同素候选，防止高诀谱同素或霜门规则漏判
       const pickEval = evaluateHand(pick, evalOptions);
-      if (pickEval.handType !== 'straight_flush') return;
+      if (pickEval.handType === 'flush') return;
 
       const pickIds = new Set(pick.map((c) => c.id));
       const extras: Card[] = [];
@@ -1566,6 +1584,58 @@ function scanStructuredHandCandidates(
           const swapped = pick.slice();
           swapped[pos] = extra;
           emitCandidate(swapped);
+        }
+      }
+
+      // 若原选落入重牌类高阶（四条 / 五条 / 葫芦），直接按点数限频从 orderedPool 构造纯同素切片
+      if (
+        pickEval.handType === 'four_of_a_kind' ||
+        pickEval.handType === 'five_of_a_kind' ||
+        pickEval.handType === 'full_house'
+      ) {
+        // 策略 A：允许最多 1 组三条 + 其余点数各至多 1 张（3+1+1，彻底避开四条与 3+2 葫芦）
+        const sliceTripleSingle: Card[] = [];
+        const cntA = new Map<number, number>();
+        let tripleRankA: number | null = null;
+        for (const c of orderedPool) {
+          if (sliceTripleSingle.length >= targetLen) break;
+          const cur = cntA.get(c.rank) ?? 0;
+          if (cur >= 3) continue;
+          if (cur === 2) {
+            if (tripleRankA !== null) continue;
+            // 若已有另一对，则不能再成三条以免落入葫芦
+            let hasOtherPair = false;
+            for (const [rk, rkCnt] of cntA.entries()) {
+              if (rk !== c.rank && rkCnt >= 2) {
+                hasOtherPair = true;
+                break;
+              }
+            }
+            if (hasOtherPair) continue;
+            tripleRankA = c.rank;
+          } else if (cur === 1 && tripleRankA !== null && c.rank !== tripleRankA) {
+            // 已有三条时其余点数至多取 1 张，防止凑出 3+2 葫芦
+            continue;
+          }
+          sliceTripleSingle.push(c);
+          cntA.set(c.rank, cur + 1);
+        }
+        if (sliceTripleSingle.length === targetLen) {
+          emitCandidate(sliceTripleSingle);
+        }
+
+        // 策略 B：任意点数至多 2 张（2+2+1 / 2+1+1+1，必不落入四条/五条/葫芦）
+        const sliceMaxTwo: Card[] = [];
+        const cntB = new Map<number, number>();
+        for (const c of orderedPool) {
+          if (sliceMaxTwo.length >= targetLen) break;
+          const cur = cntB.get(c.rank) ?? 0;
+          if (cur >= 2) continue;
+          sliceMaxTwo.push(c);
+          cntB.set(c.rank, cur + 1);
+        }
+        if (sliceMaxTwo.length === targetLen) {
+          emitCandidate(sliceMaxTwo);
         }
       }
     };
@@ -1933,7 +2003,7 @@ function findBestHandCandidate(
     }
   };
 
-  if (hand.length <= 8) {
+  if (hand.length <= 9) {
     const dfsHand =
       sortMode === 'draw_order'
         ? hand
@@ -2402,7 +2472,7 @@ function computeCompanionDiscardReadyCue(
   };
 
   const maxTargetLen = Math.min(MAX_CAST_CARDS, visualHand.length);
-  if (visualHand.length <= 8) {
+  if (visualHand.length <= 9) {
     const usedRanks = [false, false, false, false, false, false, false, false, false, false, false];
     const picked: Card[] = [];
     const dfs = (start: number): void => {

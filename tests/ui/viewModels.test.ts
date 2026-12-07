@@ -11719,4 +11719,148 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
       handUI.destroy();
     }
   });
+
+  it('[FIX-DFS-9HAND] 9 张精确 DFS + 10–12 张启发式双漏判修复：6 霜含四条降档同素、葫芦降档同素与 2+2+1 融合五条（9/10 张全覆盖）', () => {
+    const parseCard = (token: string, idx: number): Card => {
+      const [er, sealRaw] = token.split(':');
+      const elMap: Record<string, Card['element']> = {
+        e: 'ember',
+        f: 'frost',
+        t: 'thunder',
+        s: 'shadow',
+      };
+      return {
+        id: `dfs9_${idx}_${token}`,
+        element: elMap[er![0]!]!,
+        rank: Number(er!.slice(1)) as Card['rank'],
+        seal: (sealRaw ?? 'none') as Card['seal'],
+      };
+    };
+
+    // 1. P1 最小复现：6 霜牌含 4 张 f6，存在合法 5 霜同元素（实算 67,500）
+    const frost5Wicks: WickState[] = [
+      { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+      { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+      { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+      { id: 'wick_frozen_sleeve', sect: 'frost', stacks: 0 },
+      { id: 'wick_celadon_glaze', sect: 'frost', stacks: 0 },
+    ];
+    const frostManuals = { flush: 12 };
+    const frostHand9 = [
+      'f1:none',
+      'f6:ink_seal',
+      't1:none',
+      't10:none',
+      'f6:none',
+      'f6:cinnabar',
+      'f3:none',
+      'f6:none',
+      't6:gold_wax',
+    ].map(parseCard);
+    const frostHand10 = [...frostHand9, parseCard('e2:none', 99)];
+
+    for (const hand of [frostHand9, frostHand10]) {
+      const cue = computeBuildReadyHandCue(hand, frost5Wicks, undefined, undefined, {
+        wicks: frost5Wicks,
+        manualLevels: frostManuals,
+      });
+      expect(cue).not.toBeNull();
+      expect(cue!.handType).toBe('flush');
+      expect(cue!.estimatedScore).toBeGreaterThanOrEqual(67_500);
+    }
+
+    // 1b. 10 张启发式下的「同色葫芦 (3+2) → 5 张同元素」降档
+    const frostFullHouseHand10 = [
+      'f6:cinnabar',
+      'f6:none',
+      'f6:none',
+      'f3:none',
+      'f3:none',
+      'f1:none',
+      't2:none',
+      't4:none',
+      'e5:none',
+      's7:none',
+    ].map(parseCard);
+    const fhDowngradeCue = computeBuildReadyHandCue(
+      frostFullHouseHand10,
+      frost5Wicks,
+      undefined,
+      undefined,
+      { wicks: frost5Wicks, manualLevels: frostManuals },
+    );
+    expect(fhDowngradeCue).not.toBeNull();
+    expect(fhDowngradeCue!.handType).toBe('flush');
+
+    // 2A. P2 最小复现 A（shadow_5oak 2+2+1 融合五条：2×f8 + 2×t8 + 1×e8，显著胜过非融合五条）
+    const shadowWicks: WickState[] = [
+      { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
+      { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+      { id: 'wick_shadow_follow', sect: 'shadow', stacks: 0 },
+      { id: 'wick_boss_shears', sect: 'shadow', stacks: 0 },
+      { id: 'wick_faceless_wick', sect: 'shadow', stacks: 0 },
+    ];
+    const shadowManuals = { three_of_a_kind: 12 };
+    const shadowHand9 = [
+      'f8:none',
+      'e8:none',
+      'e7:none',
+      's8:none',
+      'e2:cinnabar',
+      'e7:none',
+      'f8:none',
+      't8:gold_wax',
+      't8:none',
+    ].map(parseCard);
+    const shadowHand10 = [...shadowHand9, parseCard('s3:none', 100)];
+
+    for (const hand of [shadowHand9, shadowHand10]) {
+      const cue = computeBuildReadyHandCue(hand, shadowWicks, undefined, undefined, {
+        wicks: shadowWicks,
+        manualLevels: shadowManuals,
+      });
+      expect(cue).not.toBeNull();
+      expect(cue!.handType).toBe('five_of_a_kind');
+      const picked = cue!.recommendedCardIds.map((id) => hand.find((c) => c.id === id)!);
+      const preview = computeHandPreview(
+        hand,
+        picked.map((c) => hand.indexOf(c)),
+        { wicks: shadowWicks, manualLevels: shadowManuals },
+      )!;
+      // 必须命中 2×frost + 2×thunder 的融合五条（frost_thunder），而非少 30% 伤的非融合五条
+      expect(preview.fusionType).toBe('frost_thunder');
+      expect(cue!.estimatedScore).toBeGreaterThan(500_000);
+    }
+
+    // 2B. P2 最小复现 B（0 芯 starter 2+2+1 融合琉璃五条：2×e9 + 2×f9 + s9:glaze，实算 12,641 vs 旧 10,210）
+    const starterHand9 = [
+      's6:none',
+      't9:none',
+      'e9:none',
+      's9:glaze',
+      'e9:cinnabar',
+      'e10:none',
+      'f9:cinnabar',
+      't1:gold_wax',
+      'f9:none',
+    ].map(parseCard);
+    const starterHand10 = [...starterHand9, parseCard('t3:none', 101)];
+
+    for (const hand of [starterHand9, starterHand10]) {
+      const cue = computeStarterReadyHandCue(hand, { wicks: [] });
+      expect(cue).not.toBeNull();
+      expect(cue!.handType).toBe('five_of_a_kind');
+      // 牌面分 9,724 × 蒸汽爆融合倍率 1.30 = 12,641（对比旧启发式非融合 10,210）
+      expect(cue!.estimatedScore).toBeGreaterThanOrEqual(9_724);
+      const picked = cue!.recommendedCardIds.map((id) => hand.find((c) => c.id === id)!);
+      expect(picked.some((c) => c.seal === 'glaze')).toBe(true);
+      const preview = computeHandPreview(
+        hand,
+        picked.map((c) => hand.indexOf(c)),
+        { wicks: [] },
+      )!;
+      expect(preview.fusionType).toBe('ember_frost');
+      expect(Math.round(cue!.estimatedScore! * 1.3)).toBeGreaterThanOrEqual(12_641);
+    }
+  });
 });
