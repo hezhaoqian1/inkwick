@@ -725,7 +725,7 @@ export class HudUI {
     );
     const manualList = createEl(doc, 'div', 'iw-drawer-list');
     const upgradedHands = HAND_TYPES_ASCENDING.filter(
-      (h) => normalizeManualLevel(state.manualLevels?.[h]) > 1,
+      (h) => resolveEffectiveManualLevel(h, state.manualLevels).effectiveLevel > 1,
     );
     if (coreHandSet && upgradedHands.length > 1) {
       upgradedHands.sort((a, b) => (coreHandSet.has(b) ? 1 : 0) - (coreHandSet.has(a) ? 1 : 0));
@@ -756,7 +756,11 @@ export class HudUI {
         const row = createEl(doc, 'div', 'iw-drawer-row');
         const inheritSuffix = resolved.inheritedFrom !== null ? '(承)' : '';
         if (resolved.inheritedFrom !== null) {
-          row.title = `自身 Lv.${resolved.ownLevel}，继承「${HAND_BASE_STATS[resolved.inheritedFrom].name}」Lv.${resolved.effectiveLevel}`;
+          const inheritDesc = `自身 Lv.${resolved.ownLevel}，继承「${HAND_BASE_STATS[resolved.inheritedFrom].name}」Lv.${resolved.effectiveLevel}`;
+          row.title =
+            miscTempBonus > 0
+              ? `${inheritDesc}；含「5杂 · 墨海通玄」临时 +${miscTempBonus} 级（生效 Lv.${effLv}）`
+              : inheritDesc;
         }
         const leftWrap = createEl(doc, 'span', 'iw-drawer-manual-name');
         leftWrap.appendChild(

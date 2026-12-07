@@ -1232,9 +1232,7 @@ export function computeRunMetricsView(summary: RunResultSummary): RunMetricsView
   const totalKills = Number.isFinite(summary.totalKills) ? Math.max(0, Math.floor(summary.totalKills)) : 0;
   const burnoutSynergyActive = hasBurnoutSynergyWick(summary.wicks, WICKS_BY_ID);
 
-  // 对齐 HudUI.ts:711-747 单一真相源：计入 5 杂「墨海通玄」临时 +1 级、每日异象全牌型基础倍率与牌型威能系数（含 1× 保底）
-  const normalizeManualLevel = (raw: unknown): number =>
-    typeof raw === 'number' && Number.isFinite(raw) ? Math.max(1, Math.floor(raw)) : 1;
+  // 对齐 HudUI.ts:718-778 单一真相源：计入同源保底继承、5 杂「墨海通玄」临时 +1 级、每日异象全牌型基础倍率与牌型威能系数（含 1× 保底）
   const miscTempBonus = countEquippedSects(summary.wicks, WICKS_BY_ID).misc >= 5 ? 1 : 0;
   const anomalyMultBonus =
     typeof summary.allHandBaseMultBonus === 'number' &&
@@ -1243,7 +1241,7 @@ export function computeRunMetricsView(summary: RunResultSummary): RunMetricsView
       : 0;
 
   const upgradedManuals: UpgradedManualViewItem[] = HAND_TYPES_ASCENDING.filter(
-    (h) => normalizeManualLevel(summary.manualLevels[h]) > 1,
+    (h) => resolveEffectiveManualLevel(h, summary.manualLevels).effectiveLevel > 1,
   ).map((h) => {
     const resolved = resolveEffectiveManualLevel(h, summary.manualLevels);
     const level = resolved.effectiveLevel;

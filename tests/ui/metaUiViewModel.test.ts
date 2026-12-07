@@ -142,8 +142,16 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
     expect(vm.highestSingleScoreText).toBe('245,800');
     expect(vm.totalKillsText).toBe('1,842');
     expect(vm.sectResonances[0]!.progressLabel).toBe('烬 3/5');
-    expect(vm.upgradedManuals).toHaveLength(2);
+    // flush Lv.3 使同元素顺子按同源继承生效 Lv.3(承)，故共 3 本有效升级诀谱
+    expect(vm.upgradedManuals).toHaveLength(3);
     expect(vm.upgradedManuals[0]).toMatchObject({ name: '对子', level: 4 });
+    expect(vm.upgradedManuals[2]).toMatchObject({
+      handType: 'straight_flush',
+      name: '同元素顺子',
+      level: 3,
+      ownLevel: 1,
+      inheritedFrom: 'flush',
+    });
 
     // 燃尽率 >= 25% 标记偏高，陨落页签显示止步夜数
     const defeatVm = computeRunMetricsView({
@@ -2884,12 +2892,20 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       newUnlocks: [],
     };
 
-    // 1. 赤月焚纸（allHandBaseMultBonus = +1）+ 非 5 杂构筑：严格对齐 HudUI.ts:711-747
+    // 1. 赤月焚纸（allHandBaseMultBonus = +1）+ 非 5 杂构筑：严格对齐 HudUI（含同元素 Lv.3 → 同元素顺子 Lv.3(承) 继承）
     const anomalyVm = computeRunMetricsView(baseSummary);
-    expect(anomalyVm.upgradedManuals).toHaveLength(3);
+    expect(anomalyVm.upgradedManuals).toHaveLength(4);
     const highCardEntry = anomalyVm.upgradedManuals.find((m) => m.name === '散牌')!;
     const pairEntry = anomalyVm.upgradedManuals.find((m) => m.name === '对子')!;
     const flushEntry = anomalyVm.upgradedManuals.find((m) => m.name === '同元素')!;
+    const sfInheritedEntry = anomalyVm.upgradedManuals.find((m) => m.name === '同元素顺子')!;
+    expect(sfInheritedEntry).toMatchObject({
+      handType: 'straight_flush',
+      level: 3,
+      ownLevel: 1,
+      inheritedFrom: 'flush',
+      effectiveLevel: 3,
+    });
 
     // 散牌 Lv.2: 20 chips × max(1, (2 + 1) * 0.3 = 0.9 -> 1) = 20
     expect(highCardEntry).toMatchObject({
@@ -2930,7 +2946,9 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       effectiveBaseScore: 1705,
       baseText: '102×11×1.52 → 1705',
     });
-    expect(formatRunShareText(baseSummary)).toContain('诀谱：散牌 Lv.2 · 对子 Lv.2 · 同元素 Lv.3');
+    expect(formatRunShareText(baseSummary)).toContain(
+      '诀谱：散牌 Lv.2 · 对子 Lv.2 · 同元素 Lv.3 · 同元素顺子 Lv.3(承)',
+    );
 
     // 2. 5 杂门派「墨海通玄」临时全牌型 +1 级（仍仅展示实际已升级 manualLevels > 1 的诀谱，Lv.1 不污染列表）
     const fiveMiscWicks = [
@@ -3289,5 +3307,360 @@ describe('Meta UI ViewModels (src/ui/metaUiViewModel.ts)', () => {
       3,
     );
     expect(killedBoth).toHaveLength(0);
+  });
+
+  it('[QA-FIX-INHERIT-DRAWER] 战中 Tab 抽屉与结算页按有效等级过滤：仅升同元素/三条时完整展示 5 本诀谱与 (承) 标记，全 Lv.1 仍保底空态文案', () => {
+    const fiveMiscWicks = [
+      { id: 'wick_double_echo', sect: 'misc' as const, stacks: 0 },
+      { id: 'wick_miser_lamp', sect: 'misc' as const, stacks: 0 },
+      { id: 'wick_gleaner', sect: 'misc' as const, stacks: 0 },
+      { id: 'wick_reverse_paper', sect: 'misc' as const, stacks: 0 },
+      { id: 'wick_all_in_ink', sect: 'misc' as const, stacks: 0 },
+    ];
+
+    const baseSummary: RunResultSummary = {
+      victory: true,
+      reachedNight: 20,
+      walkerId: 'lantern_bearer',
+      lampRank: 4,
+      seed: 'QA-INHERIT-DRAWER',
+      durationSeconds: 1200,
+      totalCasts: 140,
+      cardsDrawn: 200,
+      cardsBurnedOut: 8,
+      highestSingleScore: 320_000,
+      totalKills: 1800,
+      wicks: [{ id: 'wick_remnant_ember', sect: 'ember', stacks: 0 }],
+      weapons: [{ id: 'brush_edge', tier: 3, cooldownRemaining: 0 }],
+      manualLevels: {
+        flush: 15,
+        three_of_a_kind: 10,
+      },
+      newUnlocks: [],
+    };
+
+    // 1. computeRunMetricsView：{ flush: 15, three_of_a_kind: 10 }（其余均 Lv.1）返回全部 5 本有效等级 > 1 诀谱
+    const vm = computeRunMetricsView(baseSummary);
+    expect(vm.upgradedManuals.map((m) => m.handType)).toEqual([
+      'three_of_a_kind',
+      'flush',
+      'four_of_a_kind',
+      'straight_flush',
+      'five_of_a_kind',
+    ]);
+    const byHand = Object.fromEntries(vm.upgradedManuals.map((m) => [m.handType, m]));
+    expect(byHand.three_of_a_kind).toMatchObject({
+      name: '三条',
+      level: 10,
+      effectiveLevel: 10,
+      tempLevelBonus: 0,
+    });
+    expect(byHand.three_of_a_kind!.inheritedFrom).toBeUndefined();
+    expect(byHand.flush).toMatchObject({
+      name: '同元素',
+      level: 15,
+      effectiveLevel: 15,
+      tempLevelBonus: 0,
+    });
+    expect(byHand.flush!.inheritedFrom).toBeUndefined();
+    expect(byHand.four_of_a_kind).toMatchObject({
+      name: '四条',
+      level: 10,
+      ownLevel: 1,
+      inheritedFrom: 'three_of_a_kind',
+      effectiveLevel: 10,
+    });
+    expect(byHand.straight_flush).toMatchObject({
+      name: '同元素顺子',
+      level: 15,
+      ownLevel: 1,
+      inheritedFrom: 'flush',
+      effectiveLevel: 15,
+    });
+    expect(byHand.five_of_a_kind).toMatchObject({
+      name: '五条',
+      level: 10,
+      ownLevel: 1,
+      inheritedFrom: 'three_of_a_kind',
+      effectiveLevel: 10,
+    });
+
+    const shareText = formatRunShareText(baseSummary);
+    expect(shareText).toContain('三条 Lv.10');
+    expect(shareText).toContain('同元素 Lv.15');
+    expect(shareText).toContain('四条 Lv.10(承)');
+    expect(shareText).toContain('同元素顺子 Lv.15(承)');
+    expect(shareText).toContain('五条 Lv.10(承)');
+
+    // 显式写入 Lv.1 与 5 杂墨海通玄 +1 叠加口径一致
+    const fiveMiscInheritSummary: RunResultSummary = {
+      ...baseSummary,
+      wicks: fiveMiscWicks,
+      manualLevels: {
+        flush: 15,
+        straight_flush: 1,
+        three_of_a_kind: 10,
+        four_of_a_kind: 1,
+        five_of_a_kind: 1,
+      },
+    };
+    const fiveMiscVm = computeRunMetricsView(fiveMiscInheritSummary);
+    expect(fiveMiscVm.upgradedManuals).toHaveLength(5);
+    expect(fiveMiscVm.upgradedManuals.find((m) => m.handType === 'straight_flush')).toMatchObject({
+      level: 15,
+      ownLevel: 1,
+      inheritedFrom: 'flush',
+      effectiveLevel: 16,
+      tempLevelBonus: 1,
+    });
+    const fiveMiscShare = formatRunShareText(fiveMiscInheritSummary);
+    expect(fiveMiscShare).toContain('同元素顺子 Lv.15+1(承)');
+    expect(fiveMiscShare).toContain('四条 Lv.10+1(承)');
+    expect(fiveMiscShare).toContain('五条 Lv.10+1(承)');
+
+    // 全 Lv.1（无论是否 5 杂）仍返回空数组，不污染空态
+    expect(computeRunMetricsView({ ...baseSummary, manualLevels: {} }).upgradedManuals).toEqual([]);
+    expect(
+      computeRunMetricsView({
+        ...baseSummary,
+        wicks: fiveMiscWicks,
+        manualLevels: {
+          high_card: 1,
+          pair: 1,
+          two_pair: 1,
+          three_of_a_kind: 1,
+          flush: 1,
+          straight: 1,
+          full_house: 1,
+          four_of_a_kind: 1,
+          straight_flush: 1,
+          five_of_a_kind: 1,
+        },
+      }).upgradedManuals,
+    ).toEqual([]);
+
+    // 2. HudUI Tab 构筑抽屉 DOM 渲染：完整展示全部 5 本诀谱、(承) 标记、5 杂 Lv.15+1(承) 及空态，且零英文枚举泄漏
+    class InheritDomEl {
+      id = '';
+      tagName: string;
+      private _className = '';
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      disabled = false;
+      dataset: Record<string, string> = {};
+      children: InheritDomEl[] = [];
+      parent: InheritDomEl | null = null;
+      ownerDocument: InheritDomDoc;
+      style: Record<string, unknown> = { setProperty: () => undefined };
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const next = force ?? !set.has(c);
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+      constructor(doc: InheritDomDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      appendChild(child: InheritDomEl): InheritDomEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: InheritDomEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: InheritDomEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(): void {
+        // noop
+      }
+      removeEventListener(): void {
+        // noop
+      }
+      findAll(pred: (el: InheritDomEl) => boolean): InheritDomEl[] {
+        const out: InheritDomEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+
+    class InheritDomDoc {
+      defaultView = null;
+      head: InheritDomEl;
+      private byId = new Map<string, InheritDomEl>();
+      constructor() {
+        this.head = new InheritDomEl(this, 'head');
+      }
+      getElementById(id: string): InheritDomEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): InheritDomEl {
+        const el = new InheritDomEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const HAND_ENUM_LEAK_RE =
+      /\b(high_card|pair|two_pair|three_of_a_kind|flush|straight|full_house|four_of_a_kind|straight_flush|five_of_a_kind)\b/i;
+
+    const doc = new InheritDomDoc();
+    const hudRoot = new InheritDomEl(doc, 'div');
+    const hud = new HudUI();
+    hud.mount(hudRoot as unknown as HTMLElement);
+    hud.toggleBuildDrawer(true);
+    try {
+      const baseHudState = {
+        night: 15,
+        remainingSeconds: 32,
+        hp: 100,
+        maxHp: 100,
+        dashCharges: 2,
+        inkDrops: 90,
+        walkerId: 'lantern_bearer' as const,
+        wicks: [{ id: 'wick_remnant_ember', sect: 'ember' as const, stacks: 0 }],
+        manualLevels: {
+          flush: 15,
+          three_of_a_kind: 10,
+        },
+      };
+
+      hud.update(baseHudState);
+      const drawer = hudRoot.findAll((e) => e.classList.contains('iw-build-drawer'))[0]!;
+      const manualNameNodes = drawer.findAll((e) => e.classList.contains('iw-drawer-manual-name'));
+      expect(manualNameNodes).toHaveLength(5);
+
+      const drawerText = drawer.allText();
+      expect(drawerText).toContain('三条 Lv.10');
+      expect(drawerText).toContain('同元素 Lv.15');
+      expect(drawerText).toContain('四条 Lv.10(承)');
+      expect(drawerText).toContain('同元素顺子 Lv.15(承)');
+      expect(drawerText).toContain('五条 Lv.10(承)');
+      expect(drawerText).not.toMatch(HAND_ENUM_LEAK_RE);
+
+      const sfRow = manualNameNodes.find((n) => n.allText().includes('同元素顺子'))!.parent!;
+      expect(sfRow.title).toContain('自身 Lv.1，继承「同元素」Lv.15');
+      const fiveKindRow = manualNameNodes.find((n) => n.allText().includes('五条'))!.parent!;
+      expect(fiveKindRow.title).toContain('自身 Lv.1，继承「三条」Lv.10');
+
+      // 5 杂「墨海通玄」+ Lv.15 继承：清晰标注 Lv.15+1(承) 与 Lv.10+1(承)（与 ShopUI 口径一致）
+      hud.update({
+        ...baseHudState,
+        wicks: fiveMiscWicks,
+        manualLevels: {
+          flush: 15,
+          straight_flush: 1,
+          three_of_a_kind: 10,
+          four_of_a_kind: 1,
+          five_of_a_kind: 1,
+        },
+      });
+      const miscManualNodes = drawer.findAll((e) => e.classList.contains('iw-drawer-manual-name'));
+      expect(miscManualNodes).toHaveLength(5);
+      const miscDrawerText = drawer.allText();
+      expect(miscDrawerText).toContain('三条 Lv.10+1');
+      expect(miscDrawerText).toContain('同元素 Lv.15+1');
+      expect(miscDrawerText).toContain('四条 Lv.10+1(承)');
+      expect(miscDrawerText).toContain('同元素顺子 Lv.15+1(承)');
+      expect(miscDrawerText).toContain('五条 Lv.10+1(承)');
+      expect(miscDrawerText).not.toMatch(HAND_ENUM_LEAK_RE);
+      const miscSfRow = miscManualNodes.find((n) => n.allText().includes('同元素顺子'))!.parent!;
+      expect(miscSfRow.title).toContain('自身 Lv.1，继承「同元素」Lv.15');
+      expect(miscSfRow.title).toContain('生效 Lv.16');
+
+      // 全 Lv.1 空态文案（标准局与 5 杂局均不误显示升级行）
+      hud.update({
+        ...baseHudState,
+        manualLevels: {},
+      });
+      expect(drawer.findAll((e) => e.classList.contains('iw-drawer-manual-name'))).toHaveLength(0);
+      expect(drawer.allText()).toContain('全部牌型均为 Lv.1');
+
+      hud.update({
+        ...baseHudState,
+        wicks: fiveMiscWicks,
+        manualLevels: { flush: 1, three_of_a_kind: 1 },
+      });
+      expect(drawer.findAll((e) => e.classList.contains('iw-drawer-manual-name'))).toHaveLength(0);
+      expect(drawer.allText()).toContain('全牌型基础 Lv.1（墨海通玄临时 +1 级）');
+
+      // 主力牌型置顶排序：寒江客 + 霜灯芯构筑下同元素与继承来的同元素顺子均挂 ✦ 主力并置顶
+      hud.update({
+        ...baseHudState,
+        walkerId: 'frost_wanderer',
+        wicks: [
+          { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+          { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        ],
+      });
+      const sortedManualNodes = drawer.findAll((e) => e.classList.contains('iw-drawer-manual-name'));
+      expect(sortedManualNodes).toHaveLength(5);
+      expect(sortedManualNodes[0]!.allText()).toContain('同元素 Lv.15');
+      expect(sortedManualNodes[0]!.allText()).toContain('✦ 主力');
+    } finally {
+      hud.destroy();
+    }
+
+    // 3. RunResultUI 结算页 DOM 同样完整渲染 5 本诀谱与 (承) 标记，无英文枚举泄漏
+    const resultRoot = new InheritDomEl(doc, 'div');
+    const resultUI = new RunResultUI();
+    resultUI.mount(resultRoot as unknown as HTMLElement);
+    try {
+      resultUI.update(baseSummary);
+      const resRows = resultRoot.findAll((e) => e.classList.contains('iw-drawer-row'));
+      expect(resRows).toHaveLength(5);
+      const resText = resultRoot.allText();
+      expect(resText).toContain('三条 Lv.10');
+      expect(resText).toContain('同元素 Lv.15');
+      expect(resText).toContain('四条 Lv.10(承)');
+      expect(resText).toContain('同元素顺子 Lv.15(承)');
+      expect(resText).toContain('五条 Lv.10(承)');
+      expect(resText).not.toMatch(HAND_ENUM_LEAK_RE);
+    } finally {
+      resultUI.destroy();
+    }
   });
 });
