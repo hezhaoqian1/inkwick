@@ -887,7 +887,9 @@ export class HandUI {
         );
         this.previewEl.classList.add('is-build-ready');
         const readyHandLabel = buildReady.readyLabel
-          ? buildReady.readyLabel
+          ? buildReady.fusionName
+            ? `${buildReady.readyLabel}·${buildReady.fusionName}`
+            : buildReady.readyLabel
           : buildReady.fusionName
             ? `${buildReady.handName}·${buildReady.fusionName}`
             : buildReady.handName;

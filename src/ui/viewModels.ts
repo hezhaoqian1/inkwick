@@ -863,11 +863,10 @@ export function deriveBuildTargetDetails(
       if (accentColor === null) accentColor = wickColor;
     }
 
-    // 2f. 伴弃换牌 / 大散牌专精方向（燃灰窑 / 泼墨全收 / 孤烛；避免把带防单甩门控的常规烬芯误判为纯散牌构筑）
+    // 2f. 伴弃换牌 / 大散牌专精方向（燃灰窑 / 泼墨全收；避免把带防单甩门控的常规烬芯误判为纯散牌构筑）
     const pushesCompanionDiscard =
       wick.id === 'wick_ash_kiln' ||
       wick.id === 'wick_all_in_ink' ||
-      wick.id === 'wick_lone_candle' ||
       ruleMods?.allCardsScore === true ||
       scoringRules.some((rule) => rule.dynamic?.kind === 'per_non_scoring_card');
     if (pushesCompanionDiscard) {
@@ -1579,11 +1578,45 @@ function scanStructuredHandCandidates(
           if (extras.length >= 2) break;
         }
       }
+      let emittedPureFlush = false;
       for (const extra of extras) {
         for (let pos = targetLen - 1; pos >= 0; pos--) {
           const swapped = pick.slice();
           swapped[pos] = extra;
+          if (
+            pickEval.handType === 'straight_flush' &&
+            !emittedPureFlush &&
+            evaluateHand(swapped, evalOptions).handType === 'flush'
+          ) {
+            emittedPureFlush = true;
+          }
           emitCandidate(swapped);
+        }
+      }
+
+      // [RT13-P2-3] 跳电弧（straightMaxGap = 1）下前 2 张 extras 可能仍维持跳顺导致同顺降档失败；
+      // 从最小点数端与低点数端继续扫描剩余未入 pick 的同元素牌，找到首个纯同素替换即发射并停止
+      if (pickEval.handType === 'straight_flush' && !emittedPureFlush) {
+        const triedIds = new Set<string>(pickIds);
+        for (const extra of extras) {
+          triedIds.add(extra.id);
+        }
+        const remainingExtras = elCards
+          .filter((c) => !triedIds.has(c.id))
+          .sort((a, b) => {
+            if (a.rank !== b.rank) return a.rank - b.rank;
+            return compareCardsScoringSealFirst(a, b, indexById);
+          });
+        outer: for (const extra of remainingExtras) {
+          for (let pos = targetLen - 1; pos >= 0; pos--) {
+            const swapped = pick.slice();
+            swapped[pos] = extra;
+            if (evaluateHand(swapped, evalOptions).handType === 'flush') {
+              emitCandidate(swapped);
+              emittedPureFlush = true;
+              break outer;
+            }
+          }
         }
       }
 
@@ -2062,8 +2095,8 @@ function findBestHandCandidate(
 }
 
 /**
- * 在玩家乱按弱散牌（`high_card` 且 `handPowerMult < 1`）时，扫描全部手牌（<=8 张走精确 DFS，
- * 9–12+ 张走 O(N) 全覆盖结构化候选扫描，零盲区）寻找更高威能的真实成牌可凑
+ * 在玩家乱按弱散牌（`high_card` 且 `handPowerMult < 1`）时，扫描全部手牌（<=9 张走精确 DFS，
+ * 10–12+ 张走 O(N) 全覆盖结构化候选扫描，零盲区）寻找更高威能的真实成牌可凑
  * （仅对满足门派 `boundElement` 约束的招牌牌型附加优先级），让回报差一目了然。
  */
 export function findBetterHandOpportunity(
@@ -2316,6 +2349,14 @@ function hasHigherBuildRoute(details: DerivedBuildTargetDetails): boolean {
   return false;
 }
 
+const TWO_PAIR_OR_HEAVY_RANK_SPECIALIST_WICK_IDS: ReadonlySet<string> = new Set([
+  'wick_double_echo',
+  'wick_ghost_needle',
+  'wick_paper_mask',
+  'wick_boss_shears',
+  'wick_shadow_follow',
+]);
+
 function hasExplicitCompanionCoreWick(
   wicks: readonly WickState[],
   wickCatalog: Readonly<Record<string, WickDefinition>>,
@@ -2326,9 +2367,32 @@ function hasExplicitCompanionCoreWick(
     if (
       w.id === 'wick_ash_kiln' ||
       w.id === 'wick_all_in_ink' ||
-      w.id === 'wick_lone_candle' ||
       def?.ruleModifiers?.allCardsScore === true ||
       (def?.scoringRules?.some((r) => r.dynamic?.kind === 'per_non_scoring_card') ?? false)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasTwoPairOrHeavyRankSpecialistWick(
+  wicks: readonly WickState[],
+  wickCatalog: Readonly<Record<string, WickDefinition>>,
+): boolean {
+  for (let i = 0; i < wicks.length; i++) {
+    const w = wicks[i]!;
+    if (TWO_PAIR_OR_HEAVY_RANK_SPECIALIST_WICK_IDS.has(w.id)) {
+      return true;
+    }
+    const def = wickCatalog[w.id];
+    const scoringRules = def?.scoringRules ?? [];
+    if (
+      scoringRules.some(
+        (rule) =>
+          rule.condition?.handTypes?.includes('two_pair') ||
+          rule.condition?.handTypes?.includes('three_of_a_kind'),
+      )
     ) {
       return true;
     }
@@ -2369,11 +2433,20 @@ function computeCompanionDiscardReadyCue(
   if (!details.profile.prefersCompanionDiscard || hand.length < 4) {
     return null;
   }
+  const hasExplicitCompanion = hasExplicitCompanionCoreWick(wicks, wickCatalog);
   // 若同时持有前 4 路线（同素/顺子/三条系/并蒂融合），绝不抢占其现成或差 1 张听牌提示
   if (hasHigherBuildRoute(details)) {
-    if (!hasExplicitCompanionCoreWick(wicks, wickCatalog)) {
+    if (!hasExplicitCompanion) {
       return null;
     }
+    if (
+      computeBuildNearReadyCue(hand, wicks, wickCatalog, sectCatalog, previewCtx?.deckCards) !==
+      null
+    ) {
+      return null;
+    }
+  } else if (!hasExplicitCompanion || hasTwoPairOrHeavyRankSpecialistWick(wicks, wickCatalog)) {
+    // [RT13-P1-2] 纯 2/3/5 烬（无燃灰窑/泼墨全收）或混搭两对/重牌专精芯时，若存在有效两对听牌则伴弃退让，杜绝同手牌互搏
     if (
       computeBuildNearReadyCue(hand, wicks, wickCatalog, sectCatalog, previewCtx?.deckCards) !==
       null
@@ -2443,12 +2516,13 @@ function computeCompanionDiscardReadyCue(
     const scoringRankSum = sumScoringRanks(ev);
     const len = ordered.length;
 
+    // [RT13-P1-1] 统一以等效法伤（effDamage）为主序、等效牌面分（effScore）为次序，与 findBestHandCandidate / computeHandPreview 严格单源一致
     const isBetter =
       bestEval === null ||
-      effScore > bestEffScore ||
-      (effScore === bestEffScore &&
-        (effDamage > bestEffDamage ||
-          (effDamage === bestEffDamage &&
+      effDamage > bestEffDamage ||
+      (effDamage === bestEffDamage &&
+        (effScore > bestEffScore ||
+          (effScore === bestEffScore &&
             (nonScoringInk > bestNonScoringInk ||
               (nonScoringInk === bestNonScoringInk &&
                 (wastedScoringSeals < bestWastedScoringSeals ||
@@ -2591,7 +2665,7 @@ function computeCompanionDiscardReadyCue(
     return null;
   }
 
-  // 严格校验必须高于手牌中误打的弱对子及其他非散牌成牌，绝不倒劝弃强成牌
+  // 严格校验必须高于手牌中误打的弱对子及其他非散牌成牌（同时校验等效法伤与等效牌面分），绝不倒劝弃强成牌
   const bestMadeHand = findBestHandCandidate(hand, evalOptions, 0, undefined, 1, {
     sortMode,
     scoreCandidate: scorer,
@@ -2599,7 +2673,8 @@ function computeCompanionDiscardReadyCue(
   if (bestMadeHand && bestMadeHand.evaluation.handType !== 'high_card') {
     const madeScoring = bestMadeHand.scoringResult ?? scorer(bestMadeHand.evaluation);
     const madeEffScore = madeScoring.finalScore * (1 + madeScoring.extraCasts);
-    if (bestEffScore <= madeEffScore) {
+    const madeEffDamage = madeScoring.spellDamage * (1 + madeScoring.extraCasts);
+    if (bestEffDamage <= madeEffDamage || bestEffScore <= madeEffScore) {
       return null;
     }
   }
@@ -2634,7 +2709,7 @@ function computeCompanionDiscardReadyCue(
 /**
  * 空选态「招牌大牌已齐」轻提示计算器（纯函数）：
  * - 优先在 `details.rules` 非空时检测构筑主力大牌型（同素 / 顺子 / 同顺 / 三条 / 葫芦 / 四条 / 五条 / 两对，或融合构筑下真实融合牌型）；
- * - 若未命中高阶规则且 `prefersCompanionDiscard` 为真（燃灰窑 / 泼墨全收 / 孤烛伴弃流）且手牌 >= 4 张，
+ * - 若未命中高阶规则且 `prefersCompanionDiscard` 为真（燃灰窑 / 泼墨全收伴弃流）且手牌 >= 4 张，
  *   则实算 4–5 张无对/无顺/无同素 `high_card` 伴弃组合，仅当真实胜过单甩与弱对子时返回动作引导与一键选牌。
  */
 export function computeBuildReadyHandCue(
@@ -3072,40 +3147,118 @@ function computeNearReadyMashReferenceScore(
   sortMode: HandSortMode,
 ): number {
   let bestMashScore = 0;
-  for (let i = 0; i < hand.length; i++) {
-    const singleEv = evaluateHand([hand[i]!], evalOptions);
-    const s = scoreCandidate(singleEv).finalScore;
-    if (s > bestMashScore) {
-      bestMashScore = s;
+  const recordScore = (ev: HandEvaluation): void => {
+    const res = scoreCandidate(ev);
+    const eff = res.finalScore * (1 + res.extraCasts);
+    if (eff > bestMashScore) {
+      bestMashScore = eff;
     }
+  };
+
+  // 1. 单张散牌
+  for (let i = 0; i < hand.length; i++) {
+    recordScore(evaluateHand([hand[i]!], evalOptions));
   }
 
-  const byRank = new Map<number, { readonly card: Card; readonly handIndex: number }[]>();
-  for (let i = 0; i < hand.length; i++) {
-    const c = hand[i]!;
-    const arr = byRank.get(c.rank) ?? [];
-    arr.push({ card: c, handIndex: i });
-    byRank.set(c.rank, arr);
+  if (hand.length < 2) {
+    return bestMashScore;
   }
-  for (const entries of byRank.values()) {
-    if (entries.length < 2) continue;
-    for (let i = 0; i < entries.length; i++) {
-      for (let j = i + 1; j < entries.length; j++) {
-        const a = entries[i]!;
-        const b = entries[j]!;
-        const ordered =
-          compareCardsForSortMode(a.card, a.handIndex, b.card, b.handIndex, sortMode) <= 0
-            ? [a.card, b.card]
-            : [b.card, a.card];
-        const pairEv = evaluateHand(ordered, evalOptions);
-        if (pairEv.handType !== 'pair' || matchesAnyPreferredRule(pairEv, details.rules)) {
-          continue;
-        }
-        const pairScore = scoreCandidate(pairEv).finalScore;
-        if (pairScore > bestMashScore) {
-          bestMashScore = pairScore;
-        }
+
+  // 2. [RT13-P1-3] 同步评估当前手牌中所有不满足构筑主力规则的现成成牌（对子/两对/三条/葫芦等），
+  //    且当全牌计分（allCardsScore）激活时同步评估最佳 3–5 张泼墨散牌，取最高等效单发输出
+  const isAllIn = evalOptions.allCardsScore === true;
+  const considerSubset = (candidate: readonly Card[]): void => {
+    if (candidate.length < 2 || candidate.length > MAX_CAST_CARDS) return;
+    const ev = evaluateHand(candidate, evalOptions);
+    if (ev.nonScoringCards.length > 0) return;
+    if (ev.handType === 'high_card') {
+      if (!isAllIn || candidate.length < 3) return;
+    }
+    if (matchesAnyPreferredRule(ev, details.rules)) return;
+    recordScore(ev);
+  };
+
+  if (hand.length <= 9) {
+    const dfsHand =
+      sortMode === 'draw_order'
+        ? hand
+        : hand
+            .map((card, handIndex) => ({ card, handIndex }))
+            .sort((a, b) =>
+              compareCardsForSortMode(a.card, a.handIndex, b.card, b.handIndex, sortMode),
+            )
+            .map((entry) => entry.card);
+    const maxSubset = Math.min(MAX_CAST_CARDS, dfsHand.length);
+    const chosen: Card[] = [];
+    const dfs = (start: number): void => {
+      if (chosen.length >= 2) {
+        considerSubset(chosen);
       }
+      if (chosen.length === maxSubset) return;
+      for (let i = start; i < dfsHand.length; i++) {
+        chosen.push(dfsHand[i]!);
+        dfs(i + 1);
+        chosen.pop();
+      }
+    };
+    dfs(0);
+  } else {
+    const boundElements = new Set<ElementType>();
+    for (let i = 0; i < details.rules.length; i++) {
+      const be = details.rules[i]!.boundElement;
+      if (be !== null) boundElements.add(be);
+    }
+    scanStructuredHandCandidates(
+      hand,
+      evalOptions,
+      [...boundElements],
+      considerSubset,
+      sortMode,
+    );
+    if (isAllIn) {
+      const handIndexById = new Map<string, number>();
+      const byRank = new Map<number, Card[]>();
+      for (let i = 0; i < hand.length; i++) {
+        const c = hand[i]!;
+        handIndexById.set(c.id, i);
+        const arr = byRank.get(c.rank) ?? [];
+        arr.push(c);
+        byRank.set(c.rank, arr);
+      }
+      const distinctReps: Card[] = [];
+      for (const cardsAtRank of byRank.values()) {
+        const bestAtRank = [...cardsAtRank].sort((a, b) =>
+          compareCardsScoringSealFirst(a, b, handIndexById),
+        )[0]!;
+        distinctReps.push(bestAtRank);
+      }
+      distinctReps.sort((a, b) => compareCardsScoringSealFirst(a, b, handIndexById));
+      const pool = distinctReps.slice(0, 8);
+      const picked: Card[] = [];
+      const dfsAllIn = (start: number): void => {
+        if (picked.length >= 3) {
+          const ordered =
+            sortMode === 'draw_order'
+              ? picked
+              : [...picked].sort((a, b) =>
+                  compareCardsForSortMode(
+                    a,
+                    handIndexById.get(a.id) ?? 0,
+                    b,
+                    handIndexById.get(b.id) ?? 0,
+                    sortMode,
+                  ),
+                );
+          considerSubset(ordered);
+        }
+        if (picked.length === Math.min(MAX_CAST_CARDS, pool.length)) return;
+        for (let i = start; i < pool.length; i++) {
+          picked.push(pool[i]!);
+          dfsAllIn(i + 1);
+          picked.pop();
+        }
+      };
+      dfsAllIn(0);
     }
   }
 
@@ -3298,9 +3451,14 @@ export function computeBuildNearReadyCue(
         const matchingOuts = remainingDeck
           ? remainingDeck.filter((dc) => dc.element === bestEl)
           : [];
+        // [RT13-P2-1] 优先过滤落入纯同素的真活张，避免 [f6,f6,f6,f2] 抽 f6 意外变四条导致同素预估暴跌
+        const pureFlushOuts = matchingOuts.filter(
+          (dc) => evaluateHand([...bestCards, dc], evalOptions).handType === 'flush',
+        );
+        const representativeOuts = pureFlushOuts.length > 0 ? pureFlushOuts : matchingOuts;
         const drawCard =
-          matchingOuts.length > 0
-            ? pickMedianRepresentativeOut(matchingOuts)
+          representativeOuts.length > 0
+            ? pickMedianRepresentativeOut(representativeOuts)
             : createSyntheticFlushDrawCard(bestCards, bestEl, evalOptions);
         return attachNearReadyPayoff(
           baseCue,
@@ -3421,9 +3579,14 @@ export function computeBuildNearReadyCue(
                 (!bestRequiresBoundEl || straightBoundEls.has(dc.element)),
             )
           : [];
+        // [RT13-P2-1] 优先过滤落入纯顺子的真活张，避免 [f4,f5,f6,f7] 抽 f8 意外升同顺导致预估失真
+        const pureStraightOuts = matchingOuts.filter(
+          (dc) => evaluateHand([...holdCards, dc], evalOptions).handType === 'straight',
+        );
+        const representativeOuts = pureStraightOuts.length > 0 ? pureStraightOuts : matchingOuts;
         const drawCard =
-          matchingOuts.length > 0
-            ? pickMedianRepresentativeOut(matchingOuts)
+          representativeOuts.length > 0
+            ? pickMedianRepresentativeOut(representativeOuts)
             : createSyntheticStraightDrawCard(holdCards, bestNeededRanks, needSpecificEl);
         return attachNearReadyPayoff(
           baseCue,
@@ -4138,8 +4301,17 @@ export function computeBuildNearReadyCue(
   }
 
   // 5. 非融合两对构筑（余烬 / 朱砂炉 / 伴弃两对 / 双响单对听牌）：按规则隔离绑定元素并剔除死听
-  // 守卫：至少 5 张手牌（留 3 张核心 + ≥2 张可甩杂牌），避免 ≤4 张短手牌时倒劝拆对子去单甩 0.3× 孤牌
-  if (!profile.requiresFusion && profile.targetHandTypes.includes('two_pair') && hand.length >= 5) {
+  // 守卫：至少 5 张手牌（留 3 张核心 + ≥2 张可甩杂牌），避免 ≤4 张短手牌时倒劝拆对子去单甩 0.3× 孤牌；
+  // [RT13-P1-2] 显式伴弃核心流（燃灰窑 / 泼墨全收且无两对/重牌专精芯）下跳过两对听牌，完全让位于伴弃大散牌以杜绝点击契牌拆听互搏
+  const suppressTwoPairForCompanionCore =
+    hasExplicitCompanionCoreWick(wicks, wickCatalog) &&
+    !hasTwoPairOrHeavyRankSpecialistWick(wicks, wickCatalog);
+  if (
+    !suppressTwoPairForCompanionCore &&
+    !profile.requiresFusion &&
+    profile.targetHandTypes.includes('two_pair') &&
+    hand.length >= 5
+  ) {
     const tpRules = rules.filter(
       (r) =>
         r.handTypes.has('two_pair') &&
@@ -4560,7 +4732,13 @@ export function computeHandPreview(
       nearReadyCycleCardIds = nearReady.cycleCardIds;
       nearReadyDeckOutCount = nearReady.deckOutCount;
       nearReadyExpectedTargetScore = nearReady.expectedTargetScore;
-      nearReadyPayoffRatioVsMash = nearReady.payoffRatioVsMash;
+      const mashDenom = Math.max(nearReady.mashReferenceScore ?? 0, currentEffectiveOutput);
+      nearReadyPayoffRatioVsMash =
+        nearReady.expectedTargetScore !== undefined &&
+        mashDenom > 0 &&
+        nearReady.expectedTargetScore > mashDenom
+          ? Number((nearReady.expectedTargetScore / mashDenom).toFixed(1))
+          : undefined;
       if (playedCards.some((c) => holdSet.has(c.id))) {
         breaksNearReadyDraw = nearReady.targetHandName;
       }
@@ -4690,7 +4868,13 @@ export function computeHandPreview(
         nearReadyCycleCardIds = nearReady.cycleCardIds;
         nearReadyDeckOutCount = nearReady.deckOutCount;
         nearReadyExpectedTargetScore = nearReady.expectedTargetScore;
-        nearReadyPayoffRatioVsMash = nearReady.payoffRatioVsMash;
+        const mashDenom = Math.max(nearReady.mashReferenceScore ?? 0, currentEffectiveOutput);
+        nearReadyPayoffRatioVsMash =
+          nearReady.expectedTargetScore !== undefined &&
+          mashDenom > 0 &&
+          nearReady.expectedTargetScore > mashDenom
+            ? Number((nearReady.expectedTargetScore / mashDenom).toFixed(1))
+            : undefined;
         if (playedCards.some((c) => holdSet.has(c.id))) {
           breaksNearReadyDraw = nearReady.targetHandName;
         }
