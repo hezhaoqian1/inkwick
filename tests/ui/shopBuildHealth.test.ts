@@ -2141,4 +2141,274 @@ describe('全夜夜市构筑成型度与动脑倍差看板 (computeShopDeckBuild
     }
     expect(foundNearOnlyUpgrade).toBe(true);
   });
+
+  it('[Q3-P2-2][Q3-P3-2] 秘籍开包零增幅区分继承平台/承满Lv.15/主力16手未出（零打架），且6/6满份符牌严格跳过健康评级与★本包最优', () => {
+    type Listener = (ev?: unknown) => void;
+    class Q3DomEl {
+      id = '';
+      tagName: string;
+      textContent = '';
+      innerHTML = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      tabIndex = -1;
+      dataset: Record<string, string> = {};
+      children: Q3DomEl[] = [];
+      ownerDocument: Q3DomDoc;
+      style: Record<string, unknown> = { setProperty: () => {} };
+      private classes = new Set<string>();
+      private listeners = new Map<string, Listener[]>();
+      classList = {
+        add: (...cls: string[]) => cls.forEach((c) => c && this.classes.add(c)),
+        remove: (...cls: string[]) => cls.forEach((c) => c && this.classes.delete(c)),
+        contains: (c: string) => this.classes.has(c),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: Q3DomDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      setAttribute(): void {}
+      appendChild(child: Q3DomEl): Q3DomEl {
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: Q3DomEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: Q3DomEl[]): void {
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {}
+      contains(node: unknown): boolean {
+        if (node === this) return true;
+        return this.children.some((c) => c.contains(node));
+      }
+      addEventListener(type: string, fn: Listener): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      findAll(pred: (el: Q3DomEl) => boolean): Q3DomEl[] {
+        const out: Q3DomEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class Q3DomDoc {
+      activeElement: Q3DomEl | null = null;
+      defaultView = {
+        localStorage: { getItem: () => null, setItem: () => {} },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      head: Q3DomEl;
+      private byId = new Map<string, Q3DomEl>();
+      constructor() {
+        this.head = new Q3DomEl(this, 'head');
+      }
+      getElementById(id: string): Q3DomEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): Q3DomEl {
+        const el = new Q3DomEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const base = createInitialShopPlayer('frost_wanderer', 200);
+    // 仅含不连续霜点数的纯霜牌库（1/3/6/8/10），16 手稳定出同元素但绝不出顺子或同元素顺子
+    const nonConsecFrostDeck: Card[] = [
+      ...Array.from({ length: 20 }, (_, i) =>
+        mkCard(`q3_f_${i}`, 'frost', ([1, 3, 6, 8, 10][i % 5]!) as Card['rank']),
+      ),
+      mkCard('q3_e1', 'ember', 1),
+      mkCard('q3_s10', 'shadow', 10),
+    ];
+    const frostWicks: readonly WickState[] = [
+      { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+      { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+    ];
+    const manualChoices = ['flush', 'straight_flush', 'straight'] as const;
+
+    // 1a. 继承平台期：flush=10, straight_flush=1 -> straight_flush 标「实战均分 +0%（未超继承）」而非「非主力」
+    const plateauPlayer: ShopPlayerSnapshot = {
+      ...base,
+      deck: nonConsecFrostDeck,
+      wicks: frostWicks,
+      manualLevels: { ...base.manualLevels, flush: 10, straight_flush: 1 },
+    };
+    const shopN12 = openNightShop(12, plateauPlayer, [], new SeededRng('q3-p2-2-plateau'));
+    const plateauImpacts = computePackChoicesBuildHealthImpacts(
+      shopN12,
+      plateauPlayer,
+      {
+        kind: 'manual',
+        pack: {
+          levelsPerPick: 2,
+          choices: manualChoices,
+        },
+      },
+      WICKS_BY_ID,
+      SHOP_ITEMS_BY_ID,
+    );
+    expect(plateauImpacts[1]!.impactText).toBe('实战均分 +0%（未超继承）');
+    expect(plateauImpacts[1]!.impactText).not.toContain('非主力');
+    expect(plateauImpacts[2]!.impactText).toBe('实战均分 +0%（非主力）');
+
+    // 1b. 已承满 Lv.15：flush=15, straight_flush=1 -> straight_flush 标「已承满级 Lv.15」
+    const cappedInheritPlayer: ShopPlayerSnapshot = {
+      ...plateauPlayer,
+      manualLevels: { ...base.manualLevels, flush: 15, straight_flush: 1 },
+    };
+    const cappedImpacts = computePackChoicesBuildHealthImpacts(
+      shopN12,
+      cappedInheritPlayer,
+      {
+        kind: 'manual',
+        pack: {
+          levelsPerPick: 2,
+          choices: ['straight_flush', 'four_of_a_kind'],
+        },
+      },
+      WICKS_BY_ID,
+      SHOP_ITEMS_BY_ID,
+    );
+    expect(cappedImpacts[0]!.impactText).toBe('已承满级 Lv.15');
+    expect(cappedImpacts[0]!.impactText).not.toContain('非主力');
+
+    // 1c. 主力牌型未处于继承平台期，但 16 手未抽中（flush=1, straight_flush=1）-> 标「实战均分 +0%（16手未出）」
+    const missCorePlayer: ShopPlayerSnapshot = {
+      ...plateauPlayer,
+      manualLevels: { ...base.manualLevels, flush: 1, straight_flush: 1 },
+    };
+    const missCoreImpacts = computePackChoicesBuildHealthImpacts(
+      shopN12,
+      missCorePlayer,
+      {
+        kind: 'manual',
+        pack: {
+          levelsPerPick: 2,
+          choices: manualChoices,
+        },
+      },
+      WICKS_BY_ID,
+      SHOP_ITEMS_BY_ID,
+    );
+    expect(missCoreImpacts[1]!.impactText).toBe('实战均分 +0%（16手未出）');
+    expect(missCoreImpacts[1]!.impactText).not.toContain('非主力');
+    expect(missCoreImpacts[2]!.impactText).toBe('实战均分 +0%（非主力）');
+
+    // 2. [Q3-P3-2] 6/6 满份卡跳过健康评级与 ★ 本包最优（由次优可选卡获评，不可选卡绝不挂胶囊）
+    const deckWithSixFrost10: Card[] = [
+      ...Array.from({ length: 6 }, (_, i) => mkCard(`q3_cap_f10_${i}`, 'frost', 10, 'none')),
+      ...Array.from({ length: 12 }, (_, i) =>
+        mkCard(`q3_cap_f_${i}`, 'frost', ([1, 3, 5, 7][i % 4]!) as Card['rank']),
+      ),
+      ...Array.from({ length: 8 }, (_, i) =>
+        mkCard(`q3_cap_e_${i}`, 'ember', (((i % 8) + 1) as Card['rank'])),
+      ),
+    ];
+    const capCopyPlayer: ShopPlayerSnapshot = {
+      ...base,
+      deck: deckWithSixFrost10,
+      wicks: frostWicks,
+      manualLevels: { ...base.manualLevels, flush: 4 },
+    };
+    const cardPackWithCap = {
+      sourceSlotIndex: 6,
+      packName: '奇珍符牌包',
+      remainingPicks: 1,
+      choices: [
+        mkCard('q3_offer_f10_glaze', 'frost', 10, 'glaze'), // 6/6 满份不可选！
+        mkCard('q3_offer_f9_cinn', 'frost', 9, 'cinnabar'), // 可选且正向提升
+        mkCard('q3_offer_e1', 'ember', 1, 'none'),
+      ],
+    };
+    const capCardImpacts = computePackChoicesBuildHealthImpacts(
+      shopN12,
+      capCopyPlayer,
+      { kind: 'card', pack: cardPackWithCap },
+      WICKS_BY_ID,
+      SHOP_ITEMS_BY_ID,
+    );
+    expect(capCardImpacts[0]).toBeNull();
+    expect(capCardImpacts[1]).not.toBeNull();
+    expect(capCardImpacts[1]!.isBestInPack).toBe(true);
+    expect(capCardImpacts[1]!.tone).toBe('best');
+    expect(capCardImpacts[1]!.impactText).toContain('★ 本包最优');
+
+    // DOM 端到端校验：秘籍包顶部「✦ 主力」与底部绝不同时出现「非主力」；6/6 不可选符牌零健康胶囊
+    const doc = new Q3DomDoc();
+    const root = new Q3DomEl(doc, 'div');
+    const ui = new ShopUI({});
+    ui.mount(root as unknown as HTMLElement);
+    try {
+      ui.update(
+        {
+          ...shopN12,
+          pendingManualPack: {
+            slotIndex: 7,
+            packName: '大牌秘典',
+            remainingPicks: 1,
+            levelsPerPick: 2,
+            choices: [...manualChoices],
+          },
+        },
+        missCorePlayer,
+      );
+      const scrollCards = root.findAll((e) => e.classList.contains('iw-manual-scroll-card'));
+      expect(scrollCards).toHaveLength(3);
+      const sfCardText = scrollCards[1]!.allText();
+      expect(sfCardText).toContain('✦ 主力');
+      expect(sfCardText).toContain('实战均分 +0%（16手未出）');
+      expect(sfCardText).not.toContain('非主力');
+
+      ui.update(
+        {
+          ...shopN12,
+          pendingCardPack: cardPackWithCap,
+        },
+        capCopyPlayer,
+      );
+      const cardCols = root.findAll((e) => e.classList.contains('iw-pack-card-col'));
+      expect(cardCols).toHaveLength(3);
+      // 满份 6/6 卡列（col 0）绝不挂载 .iw-pack-health-impact
+      expect(cardCols[0]!.findAll((e) => e.classList.contains('iw-pack-health-impact'))).toHaveLength(0);
+      // 可选正向卡列（col 1）正常挂载 ★ 本包最优
+      const col1Pills = cardCols[1]!.findAll((e) => e.classList.contains('iw-pack-health-impact'));
+      expect(col1Pills).toHaveLength(1);
+      expect(col1Pills[0]!.classList.contains('is-best')).toBe(true);
+      expect(col1Pills[0]!.textContent).toContain('★ 本包最优');
+    } finally {
+      ui.destroy();
+    }
+  });
 });

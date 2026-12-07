@@ -12379,11 +12379,22 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     const hoverAfterMax = previewManualPackShelfHover(highHandSlot, lv15Player, WICKS_BY_ID, 12);
     expect(hoverAfterMax).not.toBeNull();
     expect(hoverAfterMax!.eligibleHandTypes).not.toContain('flush');
+    expect(hoverAfterMax!.eligibleHandTypes).not.toContain('straight_flush');
     expect(hoverAfterMax!.priorityHandTypes).not.toContain('flush');
+    expect(hoverAfterMax!.priorityHandTypes).not.toContain('straight_flush');
     expect(hoverAfterMax!.excludedHandTypes).toContain('flush');
-    expect(hoverAfterMax!.priorityHandTypes).toContain('straight_flush');
+    expect(hoverAfterMax!.excludedHandTypes).toContain('straight_flush');
     expect(hoverAfterMax!.bannerText).not.toMatch(englishEnumRe);
     expect(hoverAfterMax!.tooltipText).not.toMatch(englishEnumRe);
+
+    const hoverRedirectSecondary = previewManualPackShelfHover(
+      highHandSlot,
+      { ...lv15Player, manualLevels: { ...lv15Player.manualLevels, straight: 6 } },
+      WICKS_BY_ID,
+      12,
+    );
+    expect(hoverRedirectSecondary).not.toBeNull();
+    expect(hoverRedirectSecondary!.priorityHandTypes).toContain('straight');
 
     const hoverAllMax = previewManualPackShelfHover(highHandSlot, allMaxPlayer, WICKS_BY_ID, 12);
     expect(hoverAllMax).not.toBeNull();
@@ -12395,18 +12406,18 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(hoverAllMax!.tooltipText).not.toMatch(englishEnumRe);
 
     // [RT8-P2-1] 分层补齐时预览亲和优先池必须与 rollManualPackChoices 100% 同源：
-    // Case A：0 灯芯、pair:5、primaryPool 仅剩 straight_flush:3 & five_of_a_kind:1 → 仅 pair 有亲和权重，保底 1 亲和（对子）
+    // Case A：0 灯芯、pair:5、primaryPool 仅剩 flush:3 & full_house:1（非继承满级大牌）→ 仅 pair 有亲和权重，保底 1 亲和（对子）
     const stratLevels = {
       high_card: 1,
       pair: 5,
       two_pair: 1,
       three_of_a_kind: 15,
       straight: 15,
-      flush: 15,
-      full_house: 15,
+      flush: 3,
+      full_house: 1,
       four_of_a_kind: 15,
-      straight_flush: 3,
-      five_of_a_kind: 1,
+      straight_flush: 15,
+      five_of_a_kind: 15,
     };
     const stratNoWickHover = previewManualPackShelfHover(
       highHandSlot,
@@ -12417,8 +12428,8 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     expect(stratNoWickHover.priorityHandTypes).toEqual(['pair']);
     expect(stratNoWickHover.bannerText).toContain('保底1亲和（对子）');
 
-    // Case B：带寒砚（wick_winter_ink 给 straight_flush 亲和权重 1）+ pair:5，guaranteedAffinityCount=1：
-    // primaryPool 的 straight_flush 必出且已吃满 1 格保底，secondaryPool 退回均匀随机，绝不虚标 pair 在优先池内
+    // Case B：带寒砚（wick_winter_ink 给 flush 霜门亲和权重）+ pair:5，guaranteedAffinityCount=1：
+    // primaryPool 的 flush 必出且已吃满 1 格保底，secondaryPool 退回均匀随机，绝不虚标 pair 在优先池内
     const stratFrostHover = previewManualPackShelfHover(
       highHandSlot,
       {
@@ -12429,11 +12440,11 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       WICKS_BY_ID,
       10,
     )!;
-    expect(stratFrostHover.priorityHandTypes).toEqual(['straight_flush']);
-    expect(stratFrostHover.bannerText).toContain('保底1亲和（同顺）');
+    expect(stratFrostHover.priorityHandTypes).toEqual(['flush']);
+    expect(stratFrostHover.bannerText).toContain('保底1亲和（同元素）');
     expect(stratFrostHover.priorityHandTypes).not.toContain('pair');
 
-    // Case C：宗师秘典（4 选 2，guaranteedAffinityCount=2）时 primaryPool 吃掉 1 格后剩余 1 格传给 secondaryPool，pair 与 straight_flush 均入优先池
+    // Case C：宗师秘典（4 选 2，guaranteedAffinityCount=2）时 primaryPool 吃掉 1 格后剩余 1 格传给 secondaryPool，pair 与 flush 均入优先池
     const grandmasterDef = MANUAL_PACK_CATALOG.find((p) => p.id === 'manual_grandmaster_tome')!;
     const grandmasterSlot = {
       ...highHandSlot,
@@ -12457,7 +12468,7 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       WICKS_BY_ID,
       10,
     )!;
-    expect(stratGrandHover.priorityHandTypes).toContain('straight_flush');
+    expect(stratGrandHover.priorityHandTypes).toContain('flush');
     expect(stratGrandHover.priorityHandTypes).toContain('pair');
 
     // 5. ShopUI 十牌型表渲染 Lv.15 满、继承不误标满、5 杂 Lv.15+1 满，且浮层 Lv.14 → Lv.15 (满)
@@ -13941,5 +13952,487 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
     } finally {
       ui.destroy();
     }
+  });
+
+  it('[Q3-P1-1][Q3-P2-3][Q3-P2-4][Q3-P3-2] 继承满级统一禁买/排池 + 悬停真实实增 + maxHandSizeBeforeCast 牌数互斥 + 51/52 双选包预警', () => {
+    const englishEnumRe =
+      /\b(high_card|pair|two_pair|three_of_a_kind|flush|straight|full_house|four_of_a_kind|straight_flush|five_of_a_kind|pack_imperial_treasury|manual_high_hand)\b/i;
+
+    // 1. [Q3-P1-1] 7 非子牌型 Lv.15 + 3 子牌型自身 Lv.1（均永久继承 Lv.15）：货架禁买 + 悬停预览全满
+    const base = createInitialShopPlayer('frost_wanderer', 500);
+    const sevenParentsMaxed: ShopPlayerSnapshot = {
+      ...base,
+      manualLevels: {
+        high_card: 15,
+        pair: 15,
+        two_pair: 15,
+        three_of_a_kind: 15,
+        flush: 15,
+        straight: 15,
+        full_house: 15,
+        four_of_a_kind: 1,
+        straight_flush: 1,
+        five_of_a_kind: 1,
+      },
+    };
+    const highHandDef = MANUAL_PACK_CATALOG.find((p) => p.id === 'manual_high_hand')!;
+    const highHandSlot = {
+      slotIndex: 7,
+      category: 'manual' as const,
+      id: highHandDef.id,
+      packId: highHandDef.id,
+      packKind: highHandDef.kind,
+      rarity: highHandDef.rarity,
+      levelsPerPick: highHandDef.levelsPerPick,
+      synergyTag: highHandDef.synergyTag,
+      handType: 'flush' as const,
+      manualName: highHandDef.name,
+      name: highHandDef.name,
+      basePrice: highHandDef.price,
+      price: highHandDef.price,
+      locked: false,
+      sold: false,
+      offerCount: highHandDef.offerCount,
+      pickCount: highHandDef.pickCount,
+      shortEffect: highHandDef.shortEffect,
+    };
+    const all7Shop = openNightShop(12, sevenParentsMaxed, [], new SeededRng('q3-vm-all7'));
+    const all7ManualVm = buildShopShelfViewModels(all7Shop, sevenParentsMaxed)[7]!;
+    expect(all7ManualVm.canBuy).toBe(false);
+    expect(all7ManualVm.disabledReason).toBe('全部诀谱已满 Lv.15');
+
+    const all7Hover = previewManualPackShelfHover(highHandSlot, sevenParentsMaxed, WICKS_BY_ID, 12)!;
+    expect(all7Hover.eligibleHandTypes).toEqual([]);
+    expect(all7Hover.priorityHandTypes).toEqual([]);
+    expect(all7Hover.excludedHandTypes).toHaveLength(10);
+    expect(all7Hover.bannerText).toContain('全部诀谱已满 Lv.15');
+
+    // 影门 three_of_a_kind=15：四条/五条随三条一并从候选与亲和池排除
+    const shadowParentMax: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [
+        { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+        { id: 'wick_boss_shears', sect: 'shadow', stacks: 0 },
+      ],
+      manualLevels: {
+        ...base.manualLevels,
+        three_of_a_kind: 15,
+        four_of_a_kind: 1,
+        five_of_a_kind: 1,
+      },
+    };
+    const shadowHover = previewManualPackShelfHover(highHandSlot, shadowParentMax, WICKS_BY_ID, 12)!;
+    expect(shadowHover.eligibleHandTypes).not.toContain('three_of_a_kind');
+    expect(shadowHover.eligibleHandTypes).not.toContain('four_of_a_kind');
+    expect(shadowHover.eligibleHandTypes).not.toContain('five_of_a_kind');
+    expect(shadowHover.priorityHandTypes).not.toContain('four_of_a_kind');
+    expect(shadowHover.priorityHandTypes).not.toContain('five_of_a_kind');
+    expect(shadowHover.excludedHandTypes).toContain('four_of_a_kind');
+    expect(shadowHover.excludedHandTypes).toContain('five_of_a_kind');
+
+    // 2. [Q3-P2-3] ShopUI 悬停 +2 秘籍卷轴时右栏按真实 effectiveGain 渲染，绝不伪装 Lv.10(承) +2 / Lv.15(承) +2
+    type EvFn = (ev?: unknown) => void;
+    class HoverDomEl {
+      id = '';
+      tagName: string;
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      private _className = '';
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> = { display: '', setProperty: () => {} };
+      children: HoverDomEl[] = [];
+      parent: HoverDomEl | null = null;
+      ownerDocument: HoverDomDoc;
+      private listeners = new Map<string, EvFn[]>();
+      classList = {
+        add: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.add(c);
+          this._className = [...set].join(' ');
+        },
+        remove: (...cls: string[]) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          for (const c of cls) set.delete(c);
+          this._className = [...set].join(' ');
+        },
+        toggle: (c: string, force?: boolean) => {
+          const set = new Set(this._className.split(/\s+/).filter(Boolean));
+          const next = force ?? !set.has(c);
+          if (next) set.add(c);
+          else set.delete(c);
+          this._className = [...set].join(' ');
+          return next;
+        },
+        contains: (c: string) => this._className.split(/\s+/).includes(c),
+      };
+      constructor(doc: HoverDomDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      get className(): string {
+        return this._className;
+      }
+      set className(v: string) {
+        this._className = v;
+      }
+      appendChild(child: HoverDomEl): HoverDomEl {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: HoverDomEl[]): void {
+        for (const n of nodes) this.appendChild(n);
+      }
+      replaceChildren(...nodes: HoverDomEl[]): void {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      }
+      remove(): void {
+        if (!this.parent) return;
+        this.parent.children = this.parent.children.filter((c) => c !== this);
+        this.parent = null;
+      }
+      addEventListener(type: string, fn: EvFn): void {
+        const arr = this.listeners.get(type) ?? [];
+        arr.push(fn);
+        this.listeners.set(type, arr);
+      }
+      emit(type: string): void {
+        for (const fn of this.listeners.get(type) ?? []) fn({ type });
+      }
+      findAll(pred: (el: HoverDomEl) => boolean): HoverDomEl[] {
+        const res: HoverDomEl[] = [];
+        if (pred(this)) res.push(this);
+        for (const c of this.children) res.push(...c.findAll(pred));
+        return res;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class HoverDomDoc {
+      defaultView = null;
+      head: HoverDomEl;
+      private byId = new Map<string, HoverDomEl>();
+      constructor() {
+        this.head = new HoverDomEl(this, 'head');
+      }
+      getElementById(id: string): HoverDomEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): HoverDomEl {
+        const el = new HoverDomEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    const doc = new HoverDomDoc();
+    const mountEl = new HoverDomEl(doc, 'div');
+    const ui = new ShopUI();
+    ui.mount(mountEl as unknown as HTMLElement);
+    try {
+      // 2a. 继承平台期：flush=10, straight_flush=1，悬停 +2 级大牌秘典 -> 显示 Lv.10(承)（未超继承），不伪装 +2
+      const plateauPlayer: ShopPlayerSnapshot = {
+        ...base,
+        wicks: [
+          { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+          { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+        ],
+        manualLevels: { ...base.manualLevels, flush: 10, straight_flush: 1 },
+      };
+      const baseHoverShop = openNightShop(12, plateauPlayer, [], new SeededRng('q3-p2-3-shop'));
+      const hoverShop: ShopState = {
+        ...baseHoverShop,
+        slots: baseHoverShop.slots.map((s, idx) => (idx === 7 ? highHandSlot : s)),
+      };
+      ui.update(hoverShop, plateauPlayer);
+      const shelfCardsA = mountEl.findAll((el) => el.classList.contains('iw-shelf-card'));
+      shelfCardsA[7]!.emit('mouseenter');
+      const sfCellA = mountEl.findAll(
+        (el) => el.classList.contains('iw-manual-cell') && el.dataset.handType === 'straight_flush',
+      )[0]!;
+      const sfLvA = sfCellA.findAll((el) => el.classList.contains('iw-manual-lv'))[0]!;
+      expect(sfLvA.textContent).toBe('Lv.10(承)（未超继承）');
+      expect(sfLvA.textContent).not.toContain('+2');
+      expect(sfCellA.title).toContain('自身 Lv.1→3，未超继承 Lv.10 暂不增实分');
+      expect(sfCellA.title).not.toMatch(englishEnumRe);
+
+      // 2b. 部分突破：flush=10, straight_flush=9，悬停 +2 级 -> 实际增幅 +1 级（Lv.10→11），不伪装 +2
+      const breakPlayer: ShopPlayerSnapshot = {
+        ...plateauPlayer,
+        manualLevels: { ...base.manualLevels, flush: 10, straight_flush: 9 },
+      };
+      ui.update(hoverShop, breakPlayer);
+      const shelfCardsB = mountEl.findAll((el) => el.classList.contains('iw-shelf-card'));
+      shelfCardsB[7]!.emit('mouseenter');
+      const sfCellB = mountEl.findAll(
+        (el) => el.classList.contains('iw-manual-cell') && el.dataset.handType === 'straight_flush',
+      )[0]!;
+      const sfLvB = sfCellB.findAll((el) => el.classList.contains('iw-manual-lv'))[0]!;
+      expect(sfLvB.textContent).toBe('Lv.10(承) +1');
+      expect(sfLvB.textContent).not.toContain('+2');
+
+      // 2c. 永久继承满级：flush=15, straight_flush=1，悬停 +2 级 -> 不标 +2、不高亮为有效候选
+      const permMaxPlayer: ShopPlayerSnapshot = {
+        ...plateauPlayer,
+        manualLevels: { ...base.manualLevels, flush: 15, straight_flush: 1 },
+      };
+      ui.update(hoverShop, permMaxPlayer);
+      const shelfCardsC = mountEl.findAll((el) => el.classList.contains('iw-shelf-card'));
+      shelfCardsC[7]!.emit('mouseenter');
+      const sfCellC = mountEl.findAll(
+        (el) => el.classList.contains('iw-manual-cell') && el.dataset.handType === 'straight_flush',
+      )[0]!;
+      const sfLvC = sfCellC.findAll((el) => el.classList.contains('iw-manual-lv'))[0]!;
+      expect(sfLvC.textContent).toBe('Lv.15(承)');
+      expect(sfLvC.textContent).not.toContain('+2');
+      expect(sfCellC.classList.contains('is-manual-candidate')).toBe(false);
+      expect(sfCellC.classList.contains('is-manual-priority')).toBe(false);
+      expect(sfCellC.classList.contains('is-manual-excluded')).toBe(true);
+    } finally {
+      ui.destroy();
+    }
+
+    // 3. [Q3-P2-4] analyzeWickOrderOptimization：检测 maxHandSizeBeforeCast 与牌型最小牌数互斥
+    // 3a. 无 4 张同素启用器时，5 张同素乘算灯芯 + 疾风符(maxHandSizeBeforeCast: 4) 不可同发 -> 返回 null
+    const flushOnlyNoEnablerDef = {
+      ...WICKS_BY_ID.wick_snow_bridge!,
+      id: 'wick_test_flush5_mul',
+      name: '五霜纯乘',
+      ruleModifiers: undefined,
+    };
+    const straightOnlyMulDef = {
+      ...WICKS_BY_ID.wick_snow_bridge!,
+      id: 'wick_test_straight5_mul',
+      name: '五顺纯乘',
+      sect: 'thunder' as const,
+      ruleModifiers: undefined,
+      scoringRules: [
+        {
+          phase: 'on_score' as const,
+          condition: { handTypes: ['straight' as const, 'straight_flush' as const] },
+          mulMult: 1.5,
+        },
+      ],
+    };
+    const sfOnlyMulDef = {
+      ...straightOnlyMulDef,
+      id: 'wick_test_sf_only_mul',
+      name: '同顺纯乘',
+      scoringRules: [
+        {
+          phase: 'on_score' as const,
+          condition: { handTypes: ['straight_flush' as const] },
+          mulMult: 1.8,
+        },
+      ],
+    };
+    const fullHouseOnlyMulDef = {
+      ...straightOnlyMulDef,
+      id: 'wick_test_fh_mul',
+      name: '葫芦纯乘',
+      scoringRules: [
+        {
+          phase: 'on_score' as const,
+          condition: { handTypes: ['full_house' as const, 'five_of_a_kind' as const] },
+          mulMult: 1.6,
+        },
+      ],
+    };
+    const customWickCatalog = {
+      ...WICKS_BY_ID,
+      [flushOnlyNoEnablerDef.id]: flushOnlyNoEnablerDef,
+      [straightOnlyMulDef.id]: straightOnlyMulDef,
+      [sfOnlyMulDef.id]: sfOnlyMulDef,
+      [fullHouseOnlyMulDef.id]: fullHouseOnlyMulDef,
+    };
+
+    expect(
+      analyzeWickOrderOptimization(
+        [
+          { id: flushOnlyNoEnablerDef.id, sect: 'frost', stacks: 0 },
+          { id: 'wick_quick_draw', sect: 'thunder', stacks: 0 },
+        ],
+        customWickCatalog,
+      ),
+    ).toBeNull();
+    expect(
+      analyzeWickOrderOptimization(
+        [
+          { id: straightOnlyMulDef.id, sect: 'thunder', stacks: 0 },
+          { id: 'wick_quick_draw', sect: 'thunder', stacks: 0 },
+        ],
+        customWickCatalog,
+      ),
+    ).toBeNull();
+    expect(
+      analyzeWickOrderOptimization(
+        [
+          { id: fullHouseOnlyMulDef.id, sect: 'thunder', stacks: 0 },
+          { id: 'wick_quick_draw', sect: 'thunder', stacks: 0 },
+        ],
+        customWickCatalog,
+      ),
+    ).toBeNull();
+
+    // 3b. 同顺纯乘 + 疾风符：单装断桥雪（flushMin=4, straightMin=5 -> 同顺仍需 5 张）仍互斥返回 null；
+    //     同时装齐断桥雪 + 步雷诀（flushMin=4, straightMin=4 -> 同顺 4 张）方可同发！
+    expect(
+      analyzeWickOrderOptimization(
+        [
+          { id: sfOnlyMulDef.id, sect: 'frost', stacks: 0 },
+          { id: 'wick_quick_draw', sect: 'thunder', stacks: 0 },
+          { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        ],
+        {
+          ...customWickCatalog,
+          wick_snow_bridge: { ...WICKS_BY_ID.wick_snow_bridge!, scoringRules: [] },
+        },
+      ),
+    ).toBeNull();
+    const sfWithBothEnablersOpt = analyzeWickOrderOptimization(
+      [
+        { id: sfOnlyMulDef.id, sect: 'frost', stacks: 0 },
+        { id: 'wick_quick_draw', sect: 'thunder', stacks: 0 },
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_step_lightning', sect: 'thunder', stacks: 0 },
+      ],
+      {
+        ...customWickCatalog,
+        wick_snow_bridge: { ...WICKS_BY_ID.wick_snow_bridge!, scoringRules: [] },
+        wick_step_lightning: { ...WICKS_BY_ID.wick_step_lightning!, scoringRules: [] },
+      },
+    );
+    expect(sfWithBothEnablersOpt).not.toBeNull();
+
+    // 3c. 装上步雷诀（straightMinCards: 4）后，五顺纯乘 + 疾风符可在 4 张顺子同发并准确给出调序建议
+    const straightWithEnablerOpt = analyzeWickOrderOptimization(
+      [
+        { id: straightOnlyMulDef.id, sect: 'thunder', stacks: 0 },
+        { id: 'wick_quick_draw', sect: 'thunder', stacks: 0 },
+        { id: 'wick_step_lightning', sect: 'thunder', stacks: 0 },
+      ],
+      {
+        ...customWickCatalog,
+        wick_step_lightning: { ...WICKS_BY_ID.wick_step_lightning!, scoringRules: [] },
+      },
+    );
+    expect(straightWithEnablerOpt).not.toBeNull();
+
+    // 3d. 真实 [断桥雪(自带 flushMinCards:4), 疾风符(maxHandSizeBeforeCast:4)] 在 4 张霜同素(施放前手牌=4)真实同发增伤
+    const realSnowQuickWicks: readonly WickState[] = [
+      { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+      { id: 'wick_quick_draw', sect: 'thunder', stacks: 0 },
+    ];
+    const realSnowQuickOpt = analyzeWickOrderOptimization(realSnowQuickWicks, WICKS_BY_ID)!;
+    expect(realSnowQuickOpt).not.toBeNull();
+    const reorderedSnowQuick = applyWickOrderMoves(realSnowQuickWicks, realSnowQuickOpt.moves);
+    expect(reorderedSnowQuick.map((w) => w.id)).toEqual(['wick_quick_draw', 'wick_snow_bridge']);
+    const fourFrostCards: readonly Card[] = [
+      { id: 'q3_f1', element: 'frost', rank: 2, seal: 'none' },
+      { id: 'q3_f2', element: 'frost', rank: 4, seal: 'none' },
+      { id: 'q3_f3', element: 'frost', rank: 7, seal: 'none' },
+      { id: 'q3_f4', element: 'frost', rank: 9, seal: 'none' },
+    ];
+    const evalOpts = collectHandEvalOptions(realSnowQuickWicks, WICKS_BY_ID);
+    const eval4 = evaluateHand(fourFrostCards, evalOpts);
+    expect(eval4.handType).toBe('flush');
+    const scoreBefore = scoreHand(eval4, {
+      handStatsTable: HAND_BASE_STATS,
+      wicks: realSnowQuickWicks,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      heldCards: [],
+      rng: new SeededRng('q3-p2-4-before'),
+    });
+    const scoreAfter = scoreHand(eval4, {
+      handStatsTable: HAND_BASE_STATS,
+      wicks: reorderedSnowQuick,
+      wickCatalog: WICKS_BY_ID,
+      sectCatalog: SECTS,
+      heldCards: [],
+      rng: new SeededRng('q3-p2-4-after'),
+    });
+    expect(scoreAfter.finalScore).toBeGreaterThan(scoreBefore.finalScore);
+
+    // 4. [Q3-P3-2] 牌库 51/52 时，双选符牌包（如墨阁珍藏匣 4 选 2）明确提示「牌库仅余 1 位，本包仅可选 1 张」
+    const treasuryDef = CARD_PACK_CATALOG.find((p) => p.id === 'pack_imperial_treasury')!;
+    const stdPackDef = CARD_PACK_CATALOG.find((p) => p.id === 'pack_standard')!;
+    const makeDeckOfLength = (len: number): Card[] =>
+      Array.from({ length: len }, (_, i) => ({
+        id: `d51_${i}`,
+        element: (['ember', 'frost', 'thunder', 'shadow'] as const)[i % 4]!,
+        rank: (((Math.floor(i / 4) % 10) + 1) as Card['rank']),
+        seal: 'none' as const,
+      }));
+    const deck51Player: ShopPlayerSnapshot = { ...base, deck: makeDeckOfLength(51) };
+    const deck50Player: ShopPlayerSnapshot = { ...base, deck: makeDeckOfLength(50) };
+    const shopBase51 = openNightShop(14, deck51Player, [], new SeededRng('q3-p3-2-51'));
+    const treasurySlot = {
+      slotIndex: 6,
+      category: 'card_pack' as const,
+      id: treasuryDef.id,
+      packId: treasuryDef.id,
+      packKind: treasuryDef.kind,
+      rarity: treasuryDef.rarity,
+      guaranteedSeal: treasuryDef.guaranteedSeal,
+      synergyTag: treasuryDef.synergyTag,
+      name: treasuryDef.name,
+      basePrice: treasuryDef.price,
+      price: treasuryDef.price,
+      locked: false,
+      sold: false,
+      offerCount: treasuryDef.offerCount,
+      pickCount: treasuryDef.pickCount,
+      shortEffect: treasuryDef.shortEffect,
+    };
+    const stdPackSlot = {
+      ...treasurySlot,
+      id: stdPackDef.id,
+      packId: stdPackDef.id,
+      packKind: stdPackDef.kind,
+      rarity: stdPackDef.rarity,
+      guaranteedSeal: stdPackDef.guaranteedSeal,
+      synergyTag: stdPackDef.synergyTag,
+      name: stdPackDef.name,
+      basePrice: stdPackDef.price,
+      price: stdPackDef.price,
+      offerCount: stdPackDef.offerCount,
+      pickCount: stdPackDef.pickCount,
+      shortEffect: stdPackDef.shortEffect,
+    };
+    const shopWithTreasury: ShopState = {
+      ...shopBase51,
+      slots: shopBase51.slots.map((s, idx) => (idx === 6 ? treasurySlot : s)),
+    };
+    const shopWithStdPack: ShopState = {
+      ...shopBase51,
+      slots: shopBase51.slots.map((s, idx) => (idx === 6 ? stdPackSlot : s)),
+    };
+    const vm51Treasury = buildShopShelfViewModels(shopWithTreasury, deck51Player)[6]!;
+    expect(vm51Treasury.canBuy).toBe(true);
+    expect(vm51Treasury.fitReason).toContain('牌库仅余 1 位，本包仅可选 1 张');
+    expect(vm51Treasury.cons).toContain('牌库仅余 1 位，本包仅可选 1 张');
+    expect(vm51Treasury.fitReason).not.toMatch(englishEnumRe);
+
+    const vm50Treasury = buildShopShelfViewModels(shopWithTreasury, deck50Player)[6]!;
+    expect(vm50Treasury.fitReason).not.toContain('仅余 1 位');
+    expect(vm50Treasury.cons).toEqual([]);
+
+    const vm51Std = buildShopShelfViewModels(shopWithStdPack, deck51Player)[6]!;
+    expect(vm51Std.fitReason).not.toContain('仅余 1 位');
+    expect(vm51Std.cons).toEqual([]);
   });
 });

@@ -4320,7 +4320,7 @@ describe('[BAL-CARDS-03] 单牌型诀谱上限 MAX_MANUAL_LEVEL = 15 与满级�
       }
     }
 
-    // 第 5 夜无 5 同点但其余 9 牌型全满、仅剩 five_of_a_kind 未满级时，仍安全回退至 five_of_a_kind（1 选 1）
+    // [Q3-P1-1] 其余 9 牌型全满 Lv.15（含 three_of_a_kind/four_of_a_kind=15）时，five_of_a_kind 已永久继承满级 Lv.15，拒绝扣费开包
     const onlyFiveLeft: ShopPlayerSnapshot = {
       ...base,
       manualLevels: makeAllManualLevels(15, { five_of_a_kind: 1 }),
@@ -4330,11 +4330,13 @@ describe('[BAL-CARDS-03] 单牌型诀谱上限 MAX_MANUAL_LEVEL = 15 与满级�
       'manual_grandmaster_tome',
     );
     const n5Bought = buyShelfItem(n5Shop, onlyFiveLeft, 7, new SeededRng('bal03-five-left-buy'));
-    expect(n5Bought.ok).toBe(true);
-    if (n5Bought.ok) {
-      expect(n5Bought.state.pendingManualPack!.choices).toEqual(['five_of_a_kind']);
-      expect(n5Bought.state.pendingManualPack!.remainingPicks).toBe(1);
+    expect(n5Bought.ok).toBe(false);
+    if (!n5Bought.ok) {
+      expect(n5Bought.error).toBe('INVALID_PACK_CHOICE');
+      expect(n5Bought.reason).toBe('全部诀谱已满 Lv.15');
     }
+    expect(n5Bought.player.inkDrops).toBe(onlyFiveLeft.inkDrops);
+    expect(n5Bought.state.pendingManualPack).toBeNull();
   });
 
   it('全 10 牌型均 Lv.15 时 buyShelfItem 拒绝扣费并返回明确中文原因', () => {
@@ -4379,11 +4381,11 @@ describe('[BAL-CARDS-03] 单牌型诀谱上限 MAX_MANUAL_LEVEL = 15 与满级�
         two_pair: 1,
         three_of_a_kind: 15,
         straight: 15,
-        flush: 15,
-        full_house: 15,
+        flush: 3,
+        full_house: 1,
         four_of_a_kind: 15,
-        straight_flush: 3,
-        five_of_a_kind: 1,
+        straight_flush: 15,
+        five_of_a_kind: 15,
       },
     };
     for (let i = 0; i < 30; i++) {
@@ -4395,10 +4397,101 @@ describe('[BAL-CARDS-03] 单牌型诀谱上限 MAX_MANUAL_LEVEL = 15 与满级�
       expect(res.ok).toBe(true);
       const choices = res.state.pendingManualPack!.choices;
       expect(choices).toHaveLength(3);
-      expect(choices).toContain('straight_flush');
-      expect(choices).toContain('five_of_a_kind');
+      expect(choices).toContain('flush');
+      expect(choices).toContain('full_house');
       // 合并候选池最高级为 pair(Lv.5)，primaryPool 不应误消耗保底亲和，100% 保底命中 pair
       expect(choices).toContain('pair');
     }
+  });
+
+  it('[Q3-P1-1] 同源继承永久满级（flush/three_of_a_kind=15）自动排除子牌型，且 7 非子牌型满级即拦截买包', () => {
+    const base = createInitialShopPlayer('frost_wanderer', 5000);
+
+    // 1. 霜门 flush=15、straight_flush 自身 Lv.1（但永久继承 Lv.15）：买大牌秘典 30 次绝不塞入 flush 或 straight_flush
+    const frostInheritedMax: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [
+        { id: 'wick_snow_bridge', sect: 'frost', stacks: 0 },
+        { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
+      ],
+      manualLevels: {
+        ...base.manualLevels,
+        flush: 15,
+        straight_flush: 1,
+        full_house: 5,
+      },
+    };
+    const frostShop = injectManualSlot(
+      openNightShop(12, frostInheritedMax, [], new SeededRng('q3-p1-1-frost-shop')),
+      'manual_high_hand',
+    );
+    for (let i = 0; i < 30; i++) {
+      const res = buyShelfItem(frostShop, frostInheritedMax, 7, new SeededRng(`q3-p1-1-frost-${i}`));
+      expect(res.ok).toBe(true);
+      if (!res.ok) continue;
+      const choices = res.state.pendingManualPack!.choices;
+      expect(choices).not.toContain('flush');
+      expect(choices).not.toContain('straight_flush');
+    }
+
+    // 2. 影门 three_of_a_kind=15、four_of_a_kind/five_of_a_kind 自身 Lv.1（均永久继承 Lv.15）：绝不塞入三/四/五条
+    const shadowInheritedMax: ShopPlayerSnapshot = {
+      ...base,
+      wicks: [
+        { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+        { id: 'wick_boss_shears', sect: 'shadow', stacks: 0 },
+      ],
+      manualLevels: {
+        ...base.manualLevels,
+        three_of_a_kind: 15,
+        four_of_a_kind: 1,
+        five_of_a_kind: 1,
+        full_house: 5,
+      },
+    };
+    const shadowShop = injectManualSlot(
+      openNightShop(12, shadowInheritedMax, [], new SeededRng('q3-p1-1-shadow-shop')),
+      'manual_high_hand',
+    );
+    for (let i = 0; i < 30; i++) {
+      const res = buyShelfItem(shadowShop, shadowInheritedMax, 7, new SeededRng(`q3-p1-1-shadow-${i}`));
+      expect(res.ok).toBe(true);
+      if (!res.ok) continue;
+      const choices = res.state.pendingManualPack!.choices;
+      expect(choices).not.toContain('three_of_a_kind');
+      expect(choices).not.toContain('four_of_a_kind');
+      expect(choices).not.toContain('five_of_a_kind');
+    }
+
+    // 3. 7 本非子牌型全满 Lv.15、仅余 3 本已永久继承满级 Lv.15 的子牌型：buyShelfItem 必须直接拒绝扣费
+    const sevenParentsMaxed: ShopPlayerSnapshot = {
+      ...base,
+      inkDrops: 500,
+      manualLevels: {
+        high_card: 15,
+        pair: 15,
+        two_pair: 15,
+        three_of_a_kind: 15,
+        flush: 15,
+        straight: 15,
+        full_house: 15,
+        four_of_a_kind: 1,
+        straight_flush: 1,
+        five_of_a_kind: 1,
+      },
+    };
+    const blockedShop = injectManualSlot(
+      openNightShop(12, sevenParentsMaxed, [], new SeededRng('q3-p1-1-all7-shop')),
+      'manual_high_hand',
+    );
+    const blockedRes = buyShelfItem(blockedShop, sevenParentsMaxed, 7, new SeededRng('q3-p1-1-all7-buy'));
+    expect(blockedRes.ok).toBe(false);
+    if (!blockedRes.ok) {
+      expect(blockedRes.error).toBe('INVALID_PACK_CHOICE');
+      expect(blockedRes.reason).toBe('全部诀谱已满 Lv.15');
+    }
+    expect(blockedRes.player.inkDrops).toBe(500);
+    expect(blockedRes.state.slots[7]!.sold).toBe(false);
+    expect(blockedRes.state.pendingManualPack).toBeNull();
   });
 });

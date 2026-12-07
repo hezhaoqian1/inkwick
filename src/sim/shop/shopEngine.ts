@@ -26,7 +26,12 @@ import {
   type WeaponTier,
   type WickState,
 } from '../contracts';
-import { HAND_BASE_STATS, HAND_MANUAL_LIST, MAX_MANUAL_LEVEL } from '../../data/hands';
+import {
+  HAND_BASE_STATS,
+  HAND_MANUAL_LIST,
+  MAX_MANUAL_LEVEL,
+  resolveEffectiveManualLevel,
+} from '../../data/hands';
 import { WAX_SEAL_ORDER, WAX_SEALS } from '../../data/seals';
 import { SECTS } from '../../data/sects';
 import {
@@ -1323,7 +1328,7 @@ function isManualHandMaxed(
   manualLevels: Readonly<Partial<Record<HandType, number>>>,
   handType: HandType,
 ): boolean {
-  return sanitizeManualOwnLevel(manualLevels[handType]) >= MAX_MANUAL_LEVEL;
+  return resolveEffectiveManualLevel(handType, manualLevels).effectiveLevel >= MAX_MANUAL_LEVEL;
 }
 
 function areAllManualsMaxed(
@@ -1575,7 +1580,7 @@ function filterManualEligiblePool(
 }
 
 /**
- * 为秘籍卷轴生成不重复的未满级诀谱候选（自动排除自身 `>= MAX_MANUAL_LEVEL` 的满级牌型）：
+ * 为秘籍卷轴生成不重复的未满级诀谱候选（自动排除生效等级 `>= MAX_MANUAL_LEVEL` 的自身/永久继承满级牌型）：
  * 按卷轴配置优先从 `highHandOnly` / 非散牌子集抽取（含 1–2 本构筑亲和诀谱）；
  * 若优先子集不足 `offerCount`，先用完所有未满级优先牌型，再用其余未满级牌型补足，绝不塞回满级牌型。
  */

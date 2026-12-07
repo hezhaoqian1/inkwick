@@ -1336,26 +1336,53 @@ export class ShopUI {
         continue;
       }
 
-      const ownLv = this.lastPlayer
-        ? resolveEffectiveManualLevel(handType, this.lastPlayer.manualLevels).ownLevel
-        : 1;
-      const hoverGain = Math.max(0, Math.min(preview.levelsPerPick, MAX_MANUAL_LEVEL - ownLv));
-      const hoverCapTag = ownLv + hoverGain >= MAX_MANUAL_LEVEL ? '·满' : '';
-      if (prioritySet.has(handType)) {
-        entry.cell.classList.add('is-manual-candidate', 'is-manual-priority');
-        entry.lvEl.textContent = `${entry.baseLvText} +${hoverGain}`;
-        entry.cell.title = `${entry.baseTitle} ｜ 预览「${preview.packName}」构筑亲和优先候选（选中 +${hoverGain} 级${hoverCapTag}）`;
-      } else if (eligibleSet.has(handType)) {
+      const manualLevels = this.lastPlayer?.manualLevels;
+      const resolvedBefore = resolveEffectiveManualLevel(handType, manualLevels);
+      const ownLv = resolvedBefore.ownLevel;
+      const effectiveBefore = resolvedBefore.effectiveLevel;
+      const ownGain = Math.max(0, Math.min(preview.levelsPerPick, MAX_MANUAL_LEVEL - ownLv));
+      const ownAfter = ownLv + ownGain;
+      const resolvedAfter =
+        ownGain > 0
+          ? resolveEffectiveManualLevel(handType, {
+              ...manualLevels,
+              [handType]: ownAfter,
+            })
+          : resolvedBefore;
+      const effectiveAfter = resolvedAfter.effectiveLevel;
+      const effectiveGain = Math.max(0, effectiveAfter - effectiveBefore);
+      const hoverCapTag = effectiveAfter >= MAX_MANUAL_LEVEL ? '·满' : '';
+      const isEffectivelyMaxed = effectiveBefore >= MAX_MANUAL_LEVEL;
+
+      if (!isEffectivelyMaxed && (prioritySet.has(handType) || eligibleSet.has(handType))) {
+        const isPriority = prioritySet.has(handType);
         entry.cell.classList.add('is-manual-candidate');
-        entry.lvEl.textContent = `${entry.baseLvText} +${hoverGain}`;
-        entry.cell.title = `${entry.baseTitle} ｜ 预览「${preview.packName}」候选池内（选中 +${hoverGain} 级${hoverCapTag}）`;
+        if (isPriority) {
+          entry.cell.classList.add('is-manual-priority');
+        }
+        const roleLabel = isPriority ? '构筑亲和优先候选' : '候选池内';
+        if (effectiveGain > 0) {
+          entry.lvEl.textContent = `${entry.baseLvText} +${effectiveGain}`;
+          entry.cell.title =
+            resolvedBefore.inheritedFrom !== null && effectiveGain < ownGain
+              ? `${entry.baseTitle} ｜ 预览「${preview.packName}」${roleLabel}（自身 Lv.${ownLv}→${ownAfter}，实增 +${effectiveGain} 级${hoverCapTag}）`
+              : `${entry.baseTitle} ｜ 预览「${preview.packName}」${roleLabel}（选中 +${effectiveGain} 级${hoverCapTag}）`;
+        } else if (ownGain > 0) {
+          entry.lvEl.textContent = `${entry.baseLvText}（未超继承）`;
+          entry.cell.title = `${entry.baseTitle} ｜ 预览「${preview.packName}」${roleLabel}（自身 Lv.${ownLv}→${ownAfter}，未超继承 Lv.${effectiveBefore} 暂不增实分）`;
+        } else {
+          entry.lvEl.textContent = entry.baseLvText;
+          entry.cell.title = `${entry.baseTitle} ｜ 预览「${preview.packName}」${roleLabel}`;
+        }
       } else {
         entry.cell.classList.add('is-manual-excluded');
         entry.lvEl.textContent = entry.baseLvText;
         entry.cell.title =
           ownLv >= MAX_MANUAL_LEVEL
             ? `${entry.baseTitle} ｜ 预览「${preview.packName}」不含此牌型（已达研习上限 Lv.${MAX_MANUAL_LEVEL}）`
-            : `${entry.baseTitle} ｜ 预览「${preview.packName}」不含此牌型`;
+            : isEffectivelyMaxed
+              ? `${entry.baseTitle} ｜ 预览「${preview.packName}」不含此牌型（已永久承满 Lv.${MAX_MANUAL_LEVEL}）`
+              : `${entry.baseTitle} ｜ 预览「${preview.packName}」不含此牌型`;
       }
     }
   }
@@ -4072,7 +4099,7 @@ export class ShopUI {
           bossPill.dataset.bossImpactTone = cardBossBadge.tone;
           bossPill.title = cardBossBadge.title;
           colWrap.appendChild(bossPill);
-        } else {
+        } else if (choice.canPick) {
           const cardHealthImpact = cardHealthImpacts?.[choice.choiceIndex] ?? null;
           if (cardHealthImpact) {
             const healthPill = createEl(

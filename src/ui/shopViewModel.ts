@@ -1322,6 +1322,12 @@ export function buildShopShelfViewModels(
             ? affinitySects.filter((sect) => equippedSects.has(sect))
             : [];
         synergyMatched = matchedPackSects.length > 0;
+        const effectivePickCount = Math.max(1, Math.floor(item.pickCount ?? packDef?.pickCount ?? 1));
+        const remainingDeckSlots = DECK_SERVICE_PRICING.maxDeckSize - player.deck.length;
+        const capClampHint =
+          !item.sold && remainingDeckSlots > 0 && effectivePickCount > remainingDeckSlots
+            ? `牌库仅余 ${remainingDeckSlots} 位，本包仅可选 ${remainingDeckSlots} 张`
+            : null;
         if (!item.sold) {
           if (matchedPackSects.length > 0) {
             fitReason = `偏出${formatSectListCn(matchedPackSects)}构筑所需符牌，打开后逐张标明配适理由`;
@@ -1334,6 +1340,10 @@ export function buildShopShelfViewModels(
             fitReason = `偏出${formatSectListCn(affinitySects)}符牌，与当前门派不同色（怕稀释牌组可跳过）`;
           } else {
             fitReason = '开包后逐张标出构筑配适度与库内张数，不合适可跳过保精简';
+          }
+          if (capClampHint) {
+            fitReason = `${capClampHint}；${fitReason}`;
+            cons = [capClampHint];
           }
         }
         if (!disabledReason && player.deck.length >= DECK_SERVICE_PRICING.maxDeckSize) {
@@ -2041,7 +2051,7 @@ function isManualLevelMaxed(
   manualLevels: Readonly<Partial<ManualLevelMap>>,
   handType: HandType,
 ): boolean {
-  return resolveEffectiveManualLevel(handType, manualLevels).ownLevel >= MAX_MANUAL_LEVEL;
+  return resolveEffectiveManualLevel(handType, manualLevels).effectiveLevel >= MAX_MANUAL_LEVEL;
 }
 
 function areAllManualLevelsMaxed(
@@ -3302,6 +3312,31 @@ function maxScoringCardsForHand(handType: HandType, evalOptions: HandEvalOptions
   }
 }
 
+function minPlayedCardsForHand(handType: HandType, evalOptions: HandEvalOptions): number {
+  const flushMin = Math.max(2, Math.floor(evalOptions.flushMinCards ?? 5));
+  const straightMin = Math.max(2, Math.floor(evalOptions.straightMinCards ?? 5));
+  switch (handType) {
+    case 'high_card':
+      return 1;
+    case 'pair':
+      return 2;
+    case 'three_of_a_kind':
+      return 3;
+    case 'two_pair':
+    case 'four_of_a_kind':
+      return 4;
+    case 'flush':
+      return flushMin;
+    case 'straight':
+      return straightMin;
+    case 'straight_flush':
+      return Math.max(flushMin, straightMin);
+    case 'full_house':
+    case 'five_of_a_kind':
+      return 5;
+  }
+}
+
 function canTwoRulesCoTrigger(
   rMul: WickScoringRule,
   rAdd: WickScoringRule,
@@ -3347,10 +3382,48 @@ function canTwoRulesCoTrigger(
     }
   }
   let commonHands = [...set1].filter((h) => set2.has(h));
+  const maxHandBeforeCast = Math.min(
+    c1?.maxHandSizeBeforeCast ?? Infinity,
+    c2?.maxHandSizeBeforeCast ?? Infinity,
+  );
   const requiredMinScoring = Math.max(c1?.minScoringCards ?? 0, c2?.minScoringCards ?? 0);
+  const requiredMinNonScoring = Math.max(
+    c1?.minNonScoringCards ?? 0,
+    c2?.minNonScoringCards ?? 0,
+  );
+  const requiredMinHandAfterCast = Math.max(
+    c1?.minHandSizeAfterCast ?? 0,
+    c2?.minHandSizeAfterCast ?? 0,
+  );
+  const maxHandAfterCast = Math.min(
+    c1?.maxHandSizeAfterCast ?? Infinity,
+    c2?.maxHandSizeAfterCast ?? Infinity,
+  );
+  if (requiredMinHandAfterCast > maxHandAfterCast) {
+    return false;
+  }
+  const effectiveMaxScoringCards = (h: HandType): number => {
+    const baseMax = maxScoringCardsForHand(h, evalOptions);
+    const playedCap = Number.isFinite(maxHandBeforeCast)
+      ? Math.max(0, maxHandBeforeCast - requiredMinHandAfterCast - requiredMinNonScoring)
+      : 5;
+    return Math.min(baseMax, playedCap);
+  };
+  commonHands = commonHands.filter(
+    (h) => Math.max(minPlayedCardsForHand(h, evalOptions), requiredMinScoring) + requiredMinNonScoring <= 5,
+  );
   if (requiredMinScoring > 0) {
     commonHands = commonHands.filter(
-      (h) => maxScoringCardsForHand(h, evalOptions) >= requiredMinScoring,
+      (h) => effectiveMaxScoringCards(h) >= requiredMinScoring,
+    );
+  }
+  if (Number.isFinite(maxHandBeforeCast)) {
+    commonHands = commonHands.filter(
+      (h) =>
+        Math.max(minPlayedCardsForHand(h, evalOptions), requiredMinScoring) +
+          requiredMinNonScoring +
+          requiredMinHandAfterCast <=
+        maxHandBeforeCast,
     );
   }
   if (commonHands.length === 0) {
@@ -3384,7 +3457,7 @@ function canTwoRulesCoTrigger(
     }
   }
   if (requiresRegularFusion) {
-    commonHands = commonHands.filter((h) => maxScoringCardsForHand(h, evalOptions) >= 4);
+    commonHands = commonHands.filter((h) => effectiveMaxScoringCards(h) >= 4);
     if (commonHands.length === 0) {
       return false;
     }
@@ -3432,7 +3505,7 @@ function canTwoRulesCoTrigger(
       return fusableHands.some((h) => {
         const baseFusionCards =
           !requiresRegularFusion && h === 'pair' && evalOptions.allowPairFusion ? 2 : 4;
-        const maxScoringCards = maxScoringCardsForHand(h, evalOptions);
+        const maxScoringCards = effectiveMaxScoringCards(h);
         return baseFusionCards + extraCardsNeeded <= maxScoringCards;
       });
     });
@@ -7418,7 +7491,7 @@ export function estimateBossEveReadiness(
   const attackSpeed = clampFinite(player.stats.attackSpeed, 1, 0.3, 4);
   const baseCritChance = clampFinite(player.stats.critChance, 0.05, 0, 1);
   const maxHp = Math.max(1, Math.round(clampFinite(player.stats.maxHp, 100, 1, 9999)));
-  const armor = clampFinite(player.stats.armor, 0, -10, 200);
+  const armor = clampFinite(player.stats.armor, 0, -10, PLAYER_STAT_BOUNDS.maxArmor);
   const dodgeChance = clampFinite(player.stats.dodge, 0, 0, PLAYER_STAT_BOUNDS.maxDodge);
 
   // 1. 有效承伤评估（对齐 src/sim/combat/stats.ts computeMitigatedDamage）
@@ -9387,18 +9460,31 @@ export function computePackChoicesBuildHealthImpacts(
   }
 
   const deltas: (ShopDeckBuildHealthDelta | null)[] = [];
+  const manualLevelsPerPick =
+    input.kind === 'manual'
+      ? Math.max(
+          1,
+          Math.floor(
+            Number.isFinite(input.pack.levelsPerPick ?? 1) ? (input.pack.levelsPerPick ?? 1) : 1,
+          ),
+        )
+      : 1;
+  const manualBuildProfile =
+    input.kind === 'manual' && player.wicks.length > 0
+      ? deriveBuildTargetProfile(player.wicks, wickCatalog)
+      : null;
+  const coreManualTypes = manualBuildProfile
+    ? new Set<HandType>(manualBuildProfile.targetHandTypes)
+    : null;
+
   if (input.kind === 'manual') {
-    const levelsPerPick = Math.max(
-      1,
-      Math.floor(Number.isFinite(input.pack.levelsPerPick ?? 1) ? (input.pack.levelsPerPick ?? 1) : 1),
-    );
     for (let i = 0; i < count; i++) {
       const handType = input.pack.choices[i]!;
       deltas.push(
         previewShopDeckBuildHealthAction(
           state,
           player,
-          { kind: 'pick_manual', handType, levelsPerPick },
+          { kind: 'pick_manual', handType, levelsPerPick: manualLevelsPerPick },
           wickCatalog,
           itemCatalog,
           before,
@@ -9406,8 +9492,16 @@ export function computePackChoicesBuildHealthImpacts(
       );
     }
   } else {
+    const deckAtCap = player.deck.length >= DECK_SERVICE_PRICING.maxDeckSize;
+    const maxSameCopies = DECK_SERVICE_PRICING.maxCopiesPerRankElement;
     for (let i = 0; i < count; i++) {
       const card = input.pack.choices[i]!;
+      const copyAtCap =
+        countDeckSignatureCopies(player.deck, card.element, card.rank) >= maxSameCopies;
+      if (deckAtCap || copyAtCap) {
+        deltas.push(null);
+        continue;
+      }
       deltas.push(
         previewShopDeckBuildHealthAction(
           state,
@@ -9489,9 +9583,37 @@ export function computePackChoicesBuildHealthImpacts(
       } else {
         impactText = `成型 ${delta.hitRateDeltaPct}%`;
       }
+    } else if (input.kind === 'manual') {
+      const handType = input.pack.choices[choiceIndex]!;
+      const resolvedBefore = resolveEffectiveManualLevel(handType, player.manualLevels);
+      const nextOwnLv = Math.min(MAX_MANUAL_LEVEL, resolvedBefore.ownLevel + manualLevelsPerPick);
+      const resolvedAfter = resolveEffectiveManualLevel(handType, {
+        ...player.manualLevels,
+        [handType]: nextOwnLv,
+      });
+      if (
+        delta.smartScoreDelta === 0 &&
+        delta.hitRateDeltaPct === 0 &&
+        resolvedBefore.inheritedFrom !== null &&
+        resolvedAfter.effectiveLevel === resolvedBefore.effectiveLevel
+      ) {
+        impactText =
+          resolvedBefore.effectiveLevel >= MAX_MANUAL_LEVEL
+            ? `已承满级 Lv.${MAX_MANUAL_LEVEL}`
+            : '实战均分 +0%（未超继承）';
+      } else if (
+        delta.smartScoreDelta === 0 &&
+        delta.hitRateDeltaPct === 0 &&
+        coreManualTypes?.has(handType)
+      ) {
+        impactText = '实战均分 +0%（16手未出）';
+      } else if (hasCoreBuild) {
+        impactText = '实战均分 +0%（非主力）';
+      } else {
+        impactText = '实战均分 +0%';
+      }
     } else {
-      impactText =
-        input.kind === 'manual' && hasCoreBuild ? '实战均分 +0%（非主力）' : '实战均分 +0%';
+      impactText = '实战均分 +0%';
     }
 
     const title = `${delta.previewTag}：${delta.previewText}\n${delta.after.tooltipText}`;

@@ -2082,4 +2082,24 @@ describe('Boss 前夜（N6/N13/N19）高灯阶战力估测与夜市呈现', () =
       shop.destroy();
     }
   });
+
+  it('[Q3-P3-1] Boss 前夜护甲纵深严格夹取至 PLAYER_STAT_BOUNDS.maxArmor (35)，绝不按硬编码 200 虚增抗击数', () => {
+    const base = createInitialShopPlayer('lantern_bearer', 200);
+    const estAt35 = estimateBossEveReadiness(
+      { night: 19, lampTier: 7 },
+      { ...base, stats: { ...base.stats, maxHp: 120, armor: 35, dodge: 0 } },
+    )!;
+    const estAt100 = estimateBossEveReadiness(
+      { night: 19, lampTier: 7 },
+      { ...base, stats: { ...base.stats, maxHp: 120, armor: 100, dodge: 0 } },
+    )!;
+    const estAt200 = estimateBossEveReadiness(
+      { night: 19, lampTier: 7 },
+      { ...base, stats: { ...base.stats, maxHp: 120, armor: 200, dodge: 0 } },
+    )!;
+    expect(estAt100.survivableHits).toBe(estAt35.survivableHits);
+    expect(estAt200.survivableHits).toBe(estAt35.survivableHits);
+    expect(estAt100.defensePillText).toBe(estAt35.defensePillText);
+    expect(estAt200.defensePillText).toBe(estAt35.defensePillText);
+  });
 });
