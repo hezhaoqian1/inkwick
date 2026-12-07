@@ -12361,4 +12361,307 @@ describe('Red-Team Round 2 Regression Suite ([P1-1..P1-4, P2-1])', () => {
       handUI.destroy();
     }
   });
+
+  it('[QA-FIX-EXTRACAST] 听牌倍差计入 (1 + extraCasts) 连放（双响两对/天鼓芯顺子），且 5 杂 Lv.15 同源继承显示 Lv.15+1(承) 与 5 杂临时 +1 提示', () => {
+    const mk = (
+      id: string,
+      element: Card['element'],
+      rank: Card['rank'],
+      seal: Card['seal'] = 'none',
+    ): Card => ({ id, element, rank, seal });
+
+    // =========================================================================
+    // 1. [P1-2A] 双响（wick_double_echo）两对听牌 + 选对子拆听均计入 (1 + extraCasts)
+    // =========================================================================
+    const doubleEchoWicks: readonly WickState[] = [
+      { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+    ];
+    const doubleEchoHand: readonly Card[] = [
+      mk('qa_de_e8', 'ember', 8),
+      mk('qa_de_f8', 'frost', 8),
+      mk('qa_de_e6', 'ember', 6),
+      mk('qa_de_t3', 'thunder', 3),
+      mk('qa_de_s1', 'shadow', 1),
+    ];
+    const doubleEchoDrawCard = mk('qa_de_dk_f6', 'frost', 6);
+    const doubleEchoDeck: readonly Card[] = [...doubleEchoHand, doubleEchoDrawCard];
+    const doubleEchoCtx = {
+      wicks: doubleEchoWicks,
+      deckCards: doubleEchoDeck,
+      nightNumber: 3,
+    };
+
+    const doubleEchoCompleted = computeHandPreview(
+      [doubleEchoHand[0]!, doubleEchoHand[1]!, doubleEchoHand[2]!, doubleEchoDrawCard, doubleEchoHand[3]!, doubleEchoHand[4]!],
+      [0, 1, 2, 3],
+      doubleEchoCtx,
+    )!;
+    expect(doubleEchoCompleted.handType).toBe('two_pair');
+    expect(doubleEchoCompleted.extraCasts).toBe(1);
+    const expectedDoubleEchoTarget =
+      doubleEchoCompleted.estimatedScore * (1 + doubleEchoCompleted.extraCasts);
+
+    const doubleEchoPairPreview = computeHandPreview(doubleEchoHand, [0, 1], doubleEchoCtx)!;
+    expect(doubleEchoPairPreview.handType).toBe('pair');
+    expect(doubleEchoPairPreview.extraCasts).toBe(0);
+    const expectedDoubleEchoRatio = Number(
+      (expectedDoubleEchoTarget / doubleEchoPairPreview.estimatedScore).toFixed(1),
+    );
+
+    const doubleEchoNear = computeBuildNearReadyCue(
+      doubleEchoHand,
+      doubleEchoWicks,
+      WICKS_BY_ID,
+      SECTS,
+      doubleEchoDeck,
+      doubleEchoCtx,
+    )!;
+    expect(doubleEchoNear).not.toBeNull();
+    expect(doubleEchoNear.targetHandName).toBe('两对');
+    expect(doubleEchoNear.deckOutCount).toBe(1);
+    expect(doubleEchoNear.expectedTargetScore).toBe(expectedDoubleEchoTarget);
+    expect(doubleEchoNear.mashReferenceScore).toBe(doubleEchoPairPreview.estimatedScore);
+    expect(doubleEchoNear.payoffRatioVsMash).toBe(expectedDoubleEchoRatio);
+    expect(doubleEchoNear.payoffRatioVsMash!).toBeGreaterThanOrEqual(1.5);
+
+    // 选 [烬8, 霜8] 对子拆听：拆听预期分与倍差与空选口径完全对齐
+    expect(doubleEchoPairPreview.breaksNearReadyDraw).toBe('两对');
+    expect(doubleEchoPairPreview.nearReadyExpectedTargetScore).toBe(expectedDoubleEchoTarget);
+    expect(doubleEchoPairPreview.nearReadyPayoffRatioVsMash).toBe(expectedDoubleEchoRatio);
+
+    // =========================================================================
+    // 2. [P1-2B] 天鼓芯（wick_heaven_drum）顺子听牌连放 extraCasts=1
+    // =========================================================================
+    const heavenDrumWicks: readonly WickState[] = [
+      { id: 'wick_heaven_drum', sect: 'thunder', stacks: 0 },
+    ];
+    const heavenDrumHand: readonly Card[] = [
+      mk('qa_hd_t4', 'thunder', 4),
+      mk('qa_hd_e4', 'ember', 4),
+      mk('qa_hd_f5', 'frost', 5),
+      mk('qa_hd_s6', 'shadow', 6),
+      mk('qa_hd_e7', 'ember', 7),
+      mk('qa_hd_s1', 'shadow', 1),
+    ];
+    const heavenDrumDrawCard = mk('qa_hd_dk_f8', 'frost', 8);
+    const heavenDrumDeck: readonly Card[] = [...heavenDrumHand, heavenDrumDrawCard];
+    const heavenDrumCtx = {
+      wicks: heavenDrumWicks,
+      deckCards: heavenDrumDeck,
+      nightNumber: 5,
+    };
+
+    const heavenDrumCompleted = computeHandPreview(
+      [
+        heavenDrumHand[0]!,
+        heavenDrumHand[2]!,
+        heavenDrumHand[3]!,
+        heavenDrumHand[4]!,
+        heavenDrumDrawCard,
+        heavenDrumHand[1]!,
+        heavenDrumHand[5]!,
+      ],
+      [0, 1, 2, 3, 4],
+      heavenDrumCtx,
+    )!;
+    expect(heavenDrumCompleted.handType).toBe('straight');
+    expect(heavenDrumCompleted.extraCasts).toBe(1);
+    const expectedHeavenDrumTarget =
+      heavenDrumCompleted.estimatedScore * (1 + heavenDrumCompleted.extraCasts);
+
+    const heavenDrumPairPreview = computeHandPreview(heavenDrumHand, [0, 1], heavenDrumCtx)!;
+    expect(heavenDrumPairPreview.handType).toBe('pair');
+    expect(heavenDrumPairPreview.extraCasts).toBe(0);
+    const expectedHeavenDrumRatio = Number(
+      (expectedHeavenDrumTarget / heavenDrumPairPreview.estimatedScore).toFixed(1),
+    );
+
+    const heavenDrumNear = computeBuildNearReadyCue(
+      heavenDrumHand,
+      heavenDrumWicks,
+      WICKS_BY_ID,
+      SECTS,
+      heavenDrumDeck,
+      heavenDrumCtx,
+    )!;
+    expect(heavenDrumNear).not.toBeNull();
+    expect(heavenDrumNear.targetHandName).toBe('顺子');
+    expect(heavenDrumNear.deckOutCount).toBe(1);
+    expect(heavenDrumNear.expectedTargetScore).toBe(expectedHeavenDrumTarget);
+    expect(heavenDrumNear.mashReferenceScore).toBe(heavenDrumPairPreview.estimatedScore);
+    expect(heavenDrumNear.payoffRatioVsMash).toBe(expectedHeavenDrumRatio);
+    expect(heavenDrumNear.payoffRatioVsMash!).toBeGreaterThanOrEqual(1.5);
+    expect(heavenDrumPairPreview.breaksNearReadyDraw).toBe('顺子');
+    expect(heavenDrumPairPreview.nearReadyExpectedTargetScore).toBe(expectedHeavenDrumTarget);
+    expect(heavenDrumPairPreview.nearReadyPayoffRatioVsMash).toBe(expectedHeavenDrumRatio);
+
+    // =========================================================================
+    // 3. [P3-3] 5 杂（墨海通玄 +1）+ Lv.15 同源继承 HandPreviewModel & HandUI
+    // =========================================================================
+    const fiveMiscWicks: readonly WickState[] = [
+      { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+      { id: 'wick_miser_lamp', sect: 'misc', stacks: 0 },
+      { id: 'wick_gleaner', sect: 'misc', stacks: 0 },
+      { id: 'wick_reverse_paper', sect: 'misc', stacks: 0 },
+      { id: 'wick_twin_channel', sect: 'misc', stacks: 0 },
+    ];
+    const fourMiscWicks = fiveMiscWicks.slice(0, 4);
+    const quintHand: readonly Card[] = [
+      mk('qa_q_e9a', 'ember', 9),
+      mk('qa_q_f9', 'frost', 9),
+      mk('qa_q_t9', 'thunder', 9),
+      mk('qa_q_s9', 'shadow', 9),
+      mk('qa_q_e9b', 'ember', 9),
+    ];
+    const capManualLevels = {
+      three_of_a_kind: 15,
+      five_of_a_kind: 1,
+    } as const;
+
+    const misc5InheritPreview = computeHandPreview(quintHand, [0, 1, 2, 3, 4], {
+      wicks: fiveMiscWicks,
+      manualLevels: capManualLevels,
+      nightNumber: 12,
+    })!;
+    expect(misc5InheritPreview.handType).toBe('five_of_a_kind');
+    expect(misc5InheritPreview.level).toBe(16);
+    expect(misc5InheritPreview.ownLevel).toBe(1);
+    expect(misc5InheritPreview.inheritedFrom).toBe('three_of_a_kind');
+    expect(misc5InheritPreview.inheritedLevel).toBe(15);
+    expect(misc5InheritPreview.tempLevelBonus).toBe(1);
+
+    const misc4InheritPreview = computeHandPreview(quintHand, [0, 1, 2, 3, 4], {
+      wicks: fourMiscWicks,
+      manualLevels: capManualLevels,
+      nightNumber: 12,
+    })!;
+    expect(misc4InheritPreview.level).toBe(15);
+    expect(misc4InheritPreview.inheritedFrom).toBe('three_of_a_kind');
+    expect(misc4InheritPreview.tempLevelBonus).toBeUndefined();
+
+    // HandUI DOM 全链路验证：双响空选/拆听 + 天鼓芯空选/拆听 + 5 杂 Lv.15+1(承) 与非 5 杂对照
+    const { root } = createR2Dom();
+    const handUI = new HandUI({ bindGlobalContextMenu: false });
+    handUI.mount(root as unknown as HTMLElement);
+    try {
+      const ribbon = root.findAll((el) => el.classList.contains('iw-preview-ribbon'))[0]!;
+
+      // 3A. 双响空选听牌条与选 [烬8, 霜8] 拆听均显示连放预期分与倍差
+      handUI.update({
+        hand: doubleEchoHand,
+        handLimit: 8,
+        drawPileCount: 1,
+        discardPileCount: 0,
+        drawProgress: 0.25,
+        castCooldownRemaining: 0,
+        wicks: doubleEchoWicks,
+        deckCards: doubleEchoDeck,
+        nightNumber: 3,
+      });
+      expect(ribbon.classList.contains('is-build-near')).toBe(true);
+      const deOutsPill = ribbon.findAll((el) => el.classList.contains('iw-hand-outs-pill'))[0]!;
+      expect(deOutsPill.textContent).toContain(
+        `听成 ≈ ${expectedDoubleEchoTarget.toLocaleString('en-US')}（`,
+      );
+      expect(deOutsPill.textContent).toMatch(/（[\d.]+×现打）$/);
+
+      const deCards = root.findAll((el) => el.classList.contains('iw-card'));
+      deCards[0]!.click();
+      deCards[1]!.click();
+      const deBreakPill = ribbon.findAll((el) =>
+        el.classList.contains('iw-preview-break-pill'),
+      )[0]!;
+      expect(deBreakPill.textContent).toContain('⚠ 拆散「两对」听牌');
+      expect(deBreakPill.textContent).toContain(
+        `听成 ≈ ${expectedDoubleEchoTarget.toLocaleString('en-US')}（`,
+      );
+      expect(deBreakPill.textContent).toMatch(/（[\d.]+×现打）$/);
+
+      // 3B. 天鼓芯空选听牌条与选 [雷4, 烬4] 拆听均显示顺子连放预期分与倍差
+      handUI.clearSelection();
+      handUI.update({
+        hand: heavenDrumHand,
+        handLimit: 8,
+        drawPileCount: 1,
+        discardPileCount: 0,
+        drawProgress: 0.25,
+        castCooldownRemaining: 0,
+        wicks: heavenDrumWicks,
+        deckCards: heavenDrumDeck,
+        nightNumber: 5,
+      });
+      expect(ribbon.classList.contains('is-build-near')).toBe(true);
+      const hdOutsPill = ribbon.findAll((el) => el.classList.contains('iw-hand-outs-pill'))[0]!;
+      expect(hdOutsPill.textContent).toContain(
+        `听成 ≈ ${expectedHeavenDrumTarget.toLocaleString('en-US')}（`,
+      );
+      expect(hdOutsPill.textContent).toMatch(/（[\d.]+×现打）$/);
+
+      const hdCards = root.findAll((el) => el.classList.contains('iw-card'));
+      hdCards[0]!.click();
+      hdCards[1]!.click();
+      const hdBreakPill = ribbon.findAll((el) =>
+        el.classList.contains('iw-preview-break-pill'),
+      )[0]!;
+      expect(hdBreakPill.textContent).toContain('⚠ 拆散「顺子」听牌');
+      expect(hdBreakPill.textContent).toContain(
+        `听成 ≈ ${expectedHeavenDrumTarget.toLocaleString('en-US')}（`,
+      );
+      expect(hdBreakPill.textContent).toMatch(/（[\d.]+×现打）$/);
+
+      // 3C. 5 杂 Lv.15 同源继承显示 Lv.15+1(承)，title 注明「含 5 杂临时 +1 级」
+      handUI.clearSelection();
+      handUI.update({
+        hand: quintHand,
+        handLimit: 8,
+        drawPileCount: 10,
+        discardPileCount: 0,
+        drawProgress: 0.25,
+        castCooldownRemaining: 0,
+        wicks: fiveMiscWicks,
+        manualLevels: capManualLevels,
+        nightNumber: 12,
+      });
+      const qCards = root.findAll((el) => el.classList.contains('iw-card'));
+      for (let i = 0; i < 5; i++) qCards[i]!.click();
+      const lvElMisc5Inherit = ribbon.findAll((el) => el.classList.contains('iw-preview-lv'))[0]!;
+      expect(lvElMisc5Inherit.textContent).toBe('Lv.15+1(承)');
+      expect(lvElMisc5Inherit.title).toContain('含 5 杂临时 +1 级');
+      expect(lvElMisc5Inherit.title).toContain('自身 Lv.1');
+      expect(lvElMisc5Inherit.title).toContain('三条');
+      expect(lvElMisc5Inherit.title).toContain('Lv.15');
+
+      // 5 杂非继承自身 Lv.15：显示 Lv.15+1 且 title 注明「含 5 杂临时 +1 级」
+      handUI.clearSelection();
+      for (let i = 0; i < 3; i++) qCards[i]!.click();
+      const lvElMisc5Own = ribbon.findAll((el) => el.classList.contains('iw-preview-lv'))[0]!;
+      expect(lvElMisc5Own.textContent).toBe('Lv.15+1');
+      expect(lvElMisc5Own.title).toContain('含 5 杂临时 +1 级');
+
+      // 非 5 杂（4 杂）对照：继承保持原 Lv.15(承) 且不含 5 杂临时文案；非继承保持原 Lv.15
+      handUI.update({
+        hand: quintHand,
+        handLimit: 8,
+        drawPileCount: 10,
+        discardPileCount: 0,
+        drawProgress: 0.25,
+        castCooldownRemaining: 0,
+        wicks: fourMiscWicks,
+        manualLevels: capManualLevels,
+        nightNumber: 12,
+      });
+      const lvElMisc4Own = ribbon.findAll((el) => el.classList.contains('iw-preview-lv'))[0]!;
+      expect(lvElMisc4Own.textContent).toBe('Lv.15');
+      expect(lvElMisc4Own.title).toBe('');
+
+      const qCards4 = root.findAll((el) => el.classList.contains('iw-card'));
+      qCards4[3]!.click();
+      qCards4[4]!.click();
+      const lvElMisc4Inherit = ribbon.findAll((el) => el.classList.contains('iw-preview-lv'))[0]!;
+      expect(lvElMisc4Inherit.textContent).toBe('Lv.15(承)');
+      expect(lvElMisc4Inherit.title).not.toContain('5 杂临时');
+    } finally {
+      handUI.destroy();
+    }
+  });
 });

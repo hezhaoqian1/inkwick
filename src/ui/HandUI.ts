@@ -1115,11 +1115,24 @@ export class HandUI {
     this.previewEl.classList.toggle('is-build-miss', isBuildMiss);
 
     const nameSpan = createEl(doc, 'span', 'iw-preview-hand-name', preview.handName);
-    const lvText = preview.inheritedFrom ? `Lv.${preview.level}(承)` : `Lv.${preview.level}`;
+    const tempLevelBonus = preview.tempLevelBonus ?? 0;
+    const baseLevel =
+      tempLevelBonus > 0 ? Math.max(1, preview.level - tempLevelBonus) : preview.level;
+    const inheritSuffix = preview.inheritedFrom ? '(承)' : '';
+    const lvText =
+      tempLevelBonus > 0
+        ? `Lv.${baseLevel}+${tempLevelBonus}${inheritSuffix}`
+        : `Lv.${preview.level}${inheritSuffix}`;
     const lvSpan = createEl(doc, 'span', 'iw-preview-lv', lvText);
     if (preview.inheritedFrom) {
       const parentName = HAND_BASE_STATS[preview.inheritedFrom].name;
-      lvSpan.title = `自身 Lv.${preview.ownLevel ?? 1}，继承「${parentName}」Lv.${preview.inheritedLevel ?? preview.level}`;
+      const baseInheritTitle = `自身 Lv.${preview.ownLevel ?? 1}，继承「${parentName}」Lv.${preview.inheritedLevel ?? baseLevel}`;
+      lvSpan.title =
+        tempLevelBonus > 0
+          ? `${baseInheritTitle}（含 5 杂临时 +${tempLevelBonus} 级，生效 Lv.${preview.level}）`
+          : baseInheritTitle;
+    } else if (tempLevelBonus > 0) {
+      lvSpan.title = `基础 Lv.${baseLevel}（含 5 杂临时 +${tempLevelBonus} 级，生效 Lv.${preview.level}）`;
     }
     nameSpan.appendChild(lvSpan);
 

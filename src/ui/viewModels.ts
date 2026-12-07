@@ -197,11 +197,11 @@ export interface BuildNearReadyCue {
   readonly deckOutCount?: number;
   /** 确定性推荐的安全非核心过牌杂牌 ID（严格排除 holdCardIds，最多 3 张；有非琉璃杂牌时避开琉璃防碎） */
   readonly cycleCardIds: readonly string[];
-  /** 听成目标牌型后的无副作用实算预期单发分（传入 previewCtx 时提供） */
+  /** 听成目标牌型后的无副作用实算预期等效分（含额外连放，传入 previewCtx 时提供） */
   readonly expectedTargetScore?: number;
-  /** 当前手牌直接乱按/立即出牌的基准单发分（传入 previewCtx 时提供） */
+  /** 当前手牌直接乱按/立即出牌的基准等效分（含额外连放，传入 previewCtx 时提供） */
   readonly mashReferenceScore?: number;
-  /** 听成预期单发分相对立即乱按基准分的倍差（expectedTargetScore / mashReferenceScore，保留 1 位小数） */
+  /** 听成预期等效分相对立即乱按基准分的倍差（expectedTargetScore / mashReferenceScore，保留 1 位小数） */
   readonly payoffRatioVsMash?: number;
 }
 
@@ -268,6 +268,8 @@ export interface HandPreviewModel {
   readonly ownLevel?: number;
   readonly inheritedFrom?: HandType | null;
   readonly inheritedLevel?: number;
+  /** 5 杂门派基石「墨海通玄」激活时的临时牌型等级加成（激活为 1，未激活时不设置） */
+  readonly tempLevelBonus?: number;
   readonly baseChips: number;
   readonly baseMult: number;
   /** 经真实无副作用计分引擎结算后的完整预估筹码 / 倍率 / 分数（零心算！） */
@@ -299,9 +301,9 @@ export interface HandPreviewModel {
   readonly nearReadyCycleCardIds?: readonly string[];
   /** 听牌防拆/过牌态下牌库余张（已扣手牌）中可一步补齐该听牌的余张数 */
   readonly nearReadyDeckOutCount?: number;
-  /** 听牌防拆态下听成目标牌型的无副作用实算预期单发分 */
+  /** 听牌防拆态下听成目标牌型的无副作用实算预期等效分（含额外连放） */
   readonly nearReadyExpectedTargetScore?: number;
-  /** 听牌防拆态下听成预期单发分相对立即乱按基准分的倍差（保留 1 位小数） */
+  /** 听牌防拆态下听成预期等效分相对立即乱按基准分的倍差（保留 1 位小数） */
   readonly nearReadyPayoffRatioVsMash?: number;
   /** 直接面向玩家的完整预估摘要，如「对子 · 筹码 32 × 倍率 4 ≈ 128」 */
   readonly previewHeadline: string;
@@ -3307,7 +3309,8 @@ function attachNearReadyPayoff(
   );
   const completedCards = completedEntries.map((entry) => entry.card);
   const targetEval = evaluateHand(completedCards, evalOptions);
-  const expectedTargetScore = previewEvaluator.scoreCandidate(targetEval).finalScore;
+  const targetRes = previewEvaluator.scoreCandidate(targetEval);
+  const expectedTargetScore = targetRes.finalScore * (1 + targetRes.extraCasts);
   const mashReferenceScore = computeNearReadyMashReferenceScore(
     hand,
     details,
@@ -4588,14 +4591,16 @@ export function computeHandPreview(
       : 0;
   const resolvedLevel = resolveEffectiveManualLevel(evaluation.handType, ctx.manualLevels);
   const level = resolvedLevel.effectiveLevel + miscTier5Bonus;
-  const levelInheritanceFields =
-    resolvedLevel.inheritedFrom !== null
+  const levelInheritanceFields = {
+    ...(resolvedLevel.inheritedFrom !== null
       ? {
           ownLevel: resolvedLevel.ownLevel,
           inheritedFrom: resolvedLevel.inheritedFrom,
           inheritedLevel: resolvedLevel.effectiveLevel,
         }
-      : {};
+      : {}),
+    ...(miscTier5Bonus > 0 ? { tempLevelBonus: miscTier5Bonus } : {}),
+  };
 
   const spellCoefficient =
     evaluation.fusionType !== null
