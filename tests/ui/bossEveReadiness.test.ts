@@ -2049,7 +2049,7 @@ describe('Boss 前夜（N6/N13/N19）高灯阶战力估测与夜市呈现', () =
           { id: 'wick_ice_crack', sect: 'frost', stacks: 0 },
           { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
           { id: 'wick_boss_shears', sect: 'shadow', stacks: 0 },
-          { id: 'wick_market_lantern', sect: 'misc', stacks: 0 },
+          { id: 'wick_night_peddler', sect: 'misc', stacks: 0 },
         ],
       };
       const n6State = openNightShop(
