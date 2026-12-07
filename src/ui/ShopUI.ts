@@ -2460,12 +2460,40 @@ export class ShopUI {
     const recModeSet = new Set<ActiveDeckCraftMode>(craftGuide?.recommendedModes ?? []);
     const recSeal = craftGuide?.recommendedSeal ?? null;
     const buildGroups = buildDeckBuildGroupsView(state, player, WICKS_BY_ID);
+    const inActionMode = this.deckMode !== 'browse';
+    const activeCraftReasons: Readonly<Record<string, string>> =
+      inActionMode && craftGuide
+        ? (craftGuide.recommendedCardReasonsByMode[this.deckMode as ActiveDeckCraftMode] ?? {})
+        : {};
+    const activeCraftRecSet = new Set<string>();
+    if (inActionMode && craftGuide) {
+      const candidateIds = new Set(
+        craftGuide.recommendedCardIdsByMode[this.deckMode as ActiveDeckCraftMode] ?? [],
+      );
+      if (candidateIds.size > 0) {
+        for (const card of vm.sortedCards) {
+          if (!candidateIds.has(card.id)) continue;
+          const check = getDeckCardActionEligibility(card, this.deckMode, vm, {
+            dyeTargetElement: this.selectedDyeElement,
+            sealTarget: this.selectedSeal,
+          });
+          if (check.eligible) {
+            activeCraftRecSet.add(card.id);
+          }
+        }
+      }
+    }
+    const pinnedCount = activeCraftRecSet.size;
 
     if (craftGuide) {
       const craftStrip = createEl(doc, 'div', 'iw-deck-craft-guide');
+      const summaryWithPin =
+        inActionMode && pinnedCount > 0
+          ? `${craftGuide.summaryText} · 已置顶 ${pinnedCount} 张「荐」目标`
+          : craftGuide.summaryText;
       craftStrip.append(
         createEl(doc, 'span', 'iw-deck-craft-badge', craftGuide.buildBadge),
-        createEl(doc, 'span', 'iw-deck-craft-text', craftGuide.summaryText),
+        createEl(doc, 'span', 'iw-deck-craft-text', summaryWithPin),
       );
       services.appendChild(craftStrip);
     }
@@ -2525,7 +2553,11 @@ export class ShopUI {
     incBtn.disabled = !vm.canIncinerate;
     incBtn.title = vm.incinerateDisabledReason ?? `销毁 1 张符牌（牌组 ≥${vm.minDeckSize} 保护）`;
     incBtn.addEventListener('click', () => {
-      this.deckMode = this.deckMode === 'incinerate' ? 'browse' : 'incinerate';
+      const entering = this.deckMode !== 'incinerate';
+      this.deckMode = entering ? 'incinerate' : 'browse';
+      if (entering && this.deckColBodyEl) {
+        this.deckColBodyEl.scrollTop = 0;
+      }
       this.renderDeckCol(state, player);
     });
     this.bindEconomyHover(
@@ -2546,7 +2578,11 @@ export class ShopUI {
       vm.duplicateDisabledReason ??
       `复制 1 张符牌含蜡封（牌库 ≤${vm.maxDeckSize} 张，同点同色 ≤${vm.maxCopiesPerRankElement} 份）`;
     dupBtn.addEventListener('click', () => {
-      this.deckMode = this.deckMode === 'duplicate' ? 'browse' : 'duplicate';
+      const entering = this.deckMode !== 'duplicate';
+      this.deckMode = entering ? 'duplicate' : 'browse';
+      if (entering && this.deckColBodyEl) {
+        this.deckColBodyEl.scrollTop = 0;
+      }
       this.renderDeckCol(state, player);
     });
     this.bindEconomyHover(
@@ -2575,6 +2611,9 @@ export class ShopUI {
           this.selectedDyeElement = craftGuide.defaultDyeElement;
         }
         this.deckMode = 'dye';
+        if (this.deckColBodyEl) {
+          this.deckColBodyEl.scrollTop = 0;
+        }
       }
       this.renderDeckCol(state, player);
     });
@@ -2594,7 +2633,11 @@ export class ShopUI {
     tuneUpBtn.disabled = !vm.canTune;
     tuneUpBtn.title = vm.tuneDisabledReason ?? '点击下方符牌使点数 +1（10 点不可再升）';
     tuneUpBtn.addEventListener('click', () => {
-      this.deckMode = this.deckMode === 'tune_up' ? 'browse' : 'tune_up';
+      const entering = this.deckMode !== 'tune_up';
+      this.deckMode = entering ? 'tune_up' : 'browse';
+      if (entering && this.deckColBodyEl) {
+        this.deckColBodyEl.scrollTop = 0;
+      }
       this.renderDeckCol(state, player);
     });
     this.bindEconomyHover(
@@ -2613,7 +2656,11 @@ export class ShopUI {
     tuneDownBtn.disabled = !vm.canTune;
     tuneDownBtn.title = vm.tuneDisabledReason ?? `点击下方符牌使点数 -1（花费 ${vm.tunePrice} 墨，1 点不可再降）`;
     tuneDownBtn.addEventListener('click', () => {
-      this.deckMode = this.deckMode === 'tune_down' ? 'browse' : 'tune_down';
+      const entering = this.deckMode !== 'tune_down';
+      this.deckMode = entering ? 'tune_down' : 'browse';
+      if (entering && this.deckColBodyEl) {
+        this.deckColBodyEl.scrollTop = 0;
+      }
       this.renderDeckCol(state, player);
     });
     this.bindEconomyHover(
@@ -2650,6 +2697,9 @@ export class ShopUI {
         } else {
           this.deckMode = 'apply_seal';
           this.selectedSeal = sealId;
+          if (this.deckColBodyEl) {
+            this.deckColBodyEl.scrollTop = 0;
+          }
         }
         this.renderDeckCol(state, player);
       });
@@ -2975,7 +3025,6 @@ export class ShopUI {
     }
     rankStrip.append(rankHead, rankGrid);
 
-    const inActionMode = this.deckMode !== 'browse';
     const activeDeckModePrice =
       this.deckMode === 'incinerate'
         ? vm.incineratePrice
@@ -2990,10 +3039,7 @@ export class ShopUI {
                 : 0;
     const canAffordActiveDeckMode =
       !hasPending && activeDeckModePrice > 0 && player.inkDrops >= activeDeckModePrice;
-    const craftRecIds =
-      inActionMode && craftGuide
-        ? new Set(craftGuide.recommendedCardIdsByMode[this.deckMode as ActiveDeckCraftMode] ?? [])
-        : null;
+    const isDuplicateMode = this.deckMode === 'duplicate';
 
     const renderDeckCardCell = (card: (typeof vm.sortedCards)[number]): HTMLDivElement => {
       const elMeta = ELEMENT_META[card.element];
@@ -3002,7 +3048,7 @@ export class ShopUI {
         sealTarget: this.selectedSeal,
       });
       const isJustAdded = this.recentlyAddedCardIds.has(card.id);
-      const isCraftRec = Boolean(inActionMode && check.eligible && craftRecIds?.has(card.id));
+      const isCraftRec = Boolean(inActionMode && check.eligible && activeCraftRecSet.has(card.id));
       const buildMeta = buildGroups.cardMetaById[card.id];
       const showTopCoreBadge = Boolean(
         !inActionMode && this.activeFirstShopGuide === null && buildMeta?.isTopCore,
@@ -3015,6 +3061,7 @@ export class ShopUI {
         inActionMode ? (check.eligible ? 'is-selectable' : 'is-ineligible') : '',
         isJustAdded ? 'is-just-added' : '',
         isCraftRec ? 'is-craft-rec' : '',
+        isDuplicateMode ? 'has-copy-tag' : '',
         showTopCoreBadge ? 'is-build-core' : '',
         showFillerTone ? 'is-build-filler' : '',
       ]
@@ -3032,7 +3079,8 @@ export class ShopUI {
         card.seal !== 'none'
           ? `${elMeta.name} ${card.rank} · ${WAX_SEALS[card.seal].name}：${WAX_SEALS[card.seal].shortEffect}`
           : `${elMeta.name} ${card.rank}（无蜡封）`;
-      const recNote = isCraftRec ? '｜当前构筑推荐改造目标' : '';
+      const recReason = isCraftRec ? activeCraftReasons[card.id] : undefined;
+      const recNote = isCraftRec ? `｜${recReason ?? '当前构筑推荐改造目标'}` : '';
       const buildNote =
         !check.reason && this.activeFirstShopGuide === null && buildMeta?.reason
           ? `｜${buildMeta.reason}`
@@ -3048,6 +3096,19 @@ export class ShopUI {
       }
       if (isJustAdded) {
         cell.appendChild(createEl(doc, 'span', 'iw-deck-card-new-tag', '新'));
+      }
+      if (isDuplicateMode) {
+        const copies = vm.cardCopyCounts[`${card.element}:${card.rank}`] ?? 1;
+        const maxCopies = vm.maxCopiesPerRankElement;
+        const isCapped = copies >= maxCopies;
+        cell.appendChild(
+          createEl(
+            doc,
+            'span',
+            `iw-deck-card-copy-tag${isCapped ? ' is-capped' : ''}`,
+            isCapped ? `${copies}/${maxCopies}满` : `${copies}/${maxCopies}`,
+          ),
+        );
       }
 
       const topRow = createEl(doc, 'div', 'iw-deck-card-top');
@@ -3118,6 +3179,25 @@ export class ShopUI {
       return cell;
     };
 
+    const partitionPinned = <T>(
+      items: readonly T[],
+      getId: (item: T) => string,
+    ): readonly T[] => {
+      if (!inActionMode || activeCraftRecSet.size === 0) return items;
+      const pinned: T[] = [];
+      const rest: T[] = [];
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i]!;
+        if (activeCraftRecSet.has(getId(item))) {
+          pinned.push(item);
+        } else {
+          rest.push(item);
+        }
+      }
+      return pinned.length > 0 ? [...pinned, ...rest] : items;
+    };
+    const deckGridClass = `iw-deck-grid${isDuplicateMode ? ' is-dup-mode' : ''}`;
+
     let deckContentEl: HTMLDivElement;
     if (this.deckSortMode === 'build') {
       const groupsWrap = createEl(doc, 'div', 'iw-deck-groups');
@@ -3142,8 +3222,9 @@ export class ShopUI {
               : grp.badgeText,
           ),
         );
-        const subGrid = createEl(doc, 'div', 'iw-deck-grid');
-        for (const item of grp.items) {
+        const subGrid = createEl(doc, 'div', deckGridClass);
+        const orderedItems = partitionPinned(grp.items, (item) => item.card.id);
+        for (const item of orderedItems) {
           subGrid.appendChild(renderDeckCardCell(item.card));
         }
         section.append(head, subGrid);
@@ -3151,12 +3232,13 @@ export class ShopUI {
       }
       deckContentEl = groupsWrap;
     } else {
-      const grid = createEl(doc, 'div', 'iw-deck-grid');
-      const displayCards =
+      const grid = createEl(doc, 'div', deckGridClass);
+      const baseDisplayCards =
         this.deckSortMode === 'element'
           ? vm.sortedCards
           : sortDeckCards(vm.sortedCards, this.deckSortMode);
-      for (const card of displayCards) {
+      const displayedCards = partitionPinned(baseDisplayCards, (c) => c.id);
+      for (const card of displayedCards) {
         grid.appendChild(renderDeckCardCell(card));
       }
       deckContentEl = grid;

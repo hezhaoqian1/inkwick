@@ -4148,6 +4148,10 @@ export interface ShopDeckCraftGuidance {
   readonly defaultDyeElement: ElementType;
   /** 各改牌模式下经过 `getDeckCardActionEligibility` 严格放行的推荐目标符牌 ID（每模式最多 6 张） */
   readonly recommendedCardIdsByMode: Readonly<Record<ActiveDeckCraftMode, readonly string[]>>;
+  /** 各改牌模式下每张推荐目标牌的精炼纯中文改造理由（6–14 字，键集与 recommendedCardIdsByMode 严格对齐） */
+  readonly recommendedCardReasonsByMode: Readonly<
+    Record<ActiveDeckCraftMode, Readonly<Record<string, string>>>
+  >;
 }
 
 export interface ShopDeckCraftGuidanceOptions {
@@ -4276,15 +4280,21 @@ export function computeShopDeckCraftGuidance(
     recommendedSeal = 'cinnabar';
   }
 
+  interface PickedCraftTargets {
+    readonly ids: readonly string[];
+    readonly reasons: Readonly<Record<string, string>>;
+  }
+
   const hasAllInWick = wickIdSet.has('wick_all_in_ink');
-  const pickEligibleIds = (
+  const pickEligibleTargets = (
     mode: ActiveDeckCraftMode,
     dyeTargetElement: ElementType,
     sealTarget: ActiveWaxSeal,
     scoreFn: (card: Card) => number,
+    reasonFn: (card: Card) => string,
     limit: number,
-  ): readonly string[] => {
-    const scored: { readonly id: string; readonly score: number }[] = [];
+  ): PickedCraftTargets => {
+    const scored: { readonly id: string; readonly score: number; readonly reason: string }[] = [];
     for (let i = 0; i < cards.length; i++) {
       const card = cards[i]!;
       const eligibility = getDeckCardActionEligibility(card, mode, deckVm, {
@@ -4292,17 +4302,51 @@ export function computeShopDeckCraftGuidance(
         sealTarget,
       });
       if (!eligibility.eligible) continue;
+      const baseScore = scoreFn(card);
       const mutexBonus =
         mode === 'incinerate' && hasAllInWick && card.seal === 'ink_seal'
           ? 220 + (11 - card.rank)
           : 0;
-      const sc = Math.max(scoreFn(card), mutexBonus);
+      const sc = Math.max(baseScore, mutexBonus);
       if (sc <= 0) continue;
-      scored.push({ id: card.id, score: sc });
+      const reason =
+        mutexBonus > 0 && mutexBonus >= baseScore
+          ? '墨封与泼墨冲突·焚化止损'
+          : reasonFn(card);
+      scored.push({ id: card.id, score: sc, reason });
     }
     scored.sort((a, b) => b.score - a.score);
-    return scored.slice(0, limit).map((item) => item.id);
+    const sliced = scored.slice(0, limit);
+    const ids: string[] = [];
+    const reasons: Record<string, string> = {};
+    for (let i = 0; i < sliced.length; i++) {
+      const item = sliced[i]!;
+      ids.push(item.id);
+      reasons[item.id] = item.reason;
+    }
+    return { ids, reasons };
   };
+
+  const packCraftTargets = (
+    byMode: Readonly<Record<ActiveDeckCraftMode, PickedCraftTargets>>,
+  ): Pick<ShopDeckCraftGuidance, 'recommendedCardIdsByMode' | 'recommendedCardReasonsByMode'> => ({
+    recommendedCardIdsByMode: {
+      incinerate: byMode.incinerate.ids,
+      dye: byMode.dye.ids,
+      duplicate: byMode.duplicate.ids,
+      apply_seal: byMode.apply_seal.ids,
+      tune_up: byMode.tune_up.ids,
+      tune_down: byMode.tune_down.ids,
+    },
+    recommendedCardReasonsByMode: {
+      incinerate: byMode.incinerate.reasons,
+      dye: byMode.dye.reasons,
+      duplicate: byMode.duplicate.reasons,
+      apply_seal: byMode.apply_seal.reasons,
+      tune_up: byMode.tune_up.reasons,
+      tune_down: byMode.tune_down.reasons,
+    },
+  });
 
   const activeSealForFilter = options?.activeSeal ?? recommendedSeal ?? 'cinnabar';
 
@@ -4319,6 +4363,7 @@ export function computeShopDeckCraftGuidance(
     const n1 = ELEMENT_META[e1].name;
     const n2 = ELEMENT_META[e2].name;
     const dyeName = ELEMENT_META[defaultDyeElement].name;
+    const dyeTargetName = ELEMENT_META[dyeTarget].name;
 
     const fusionRankMap = new Map<number, Set<ElementType>>();
     for (const c of cards) {
@@ -4341,15 +4386,16 @@ export function computeShopDeckCraftGuidance(
       recommendedModes,
       recommendedSeal,
       defaultDyeElement,
-      recommendedCardIdsByMode: {
-        incinerate: pickEligibleIds(
+      ...packCraftTargets({
+        incinerate: pickEligibleTargets(
           'incinerate',
           dyeTarget,
           activeSealForFilter,
           (c) => (!fusionSet.has(c.element) ? (c.seal === 'none' ? 100 : 20) + (11 - c.rank) : 0),
+          () => '异色杂牌·焚化保双素',
           6,
         ),
-        dye: pickEligibleIds(
+        dye: pickEligibleTargets(
           'dye',
           dyeTarget,
           activeSealForFilter,
@@ -4365,9 +4411,24 @@ export function computeShopDeckCraftGuidance(
             }
             return 0;
           },
+          (c) => {
+            if (!fusionSet.has(dyeTarget)) {
+              return `转为${dyeTargetName}牌·调整配比`;
+            }
+            if (!fusionSet.has(c.element)) {
+              const partnerEls = fusionRankMap.get(c.rank);
+              const completesPair = partnerEls
+                ? partnerEls.size === 1 && !partnerEls.has(dyeTarget)
+                : false;
+              return completesPair
+                ? `转${dyeTargetName}成双元对·稳融合`
+                : `补齐${dyeTargetName}牌·稳触发融合`;
+            }
+            return `平衡双元·转${dyeTargetName}稳融合`;
+          },
           6,
         ),
-        duplicate: pickEligibleIds(
+        duplicate: pickEligibleTargets(
           'duplicate',
           dyeTarget,
           activeSealForFilter,
@@ -4376,9 +4437,13 @@ export function computeShopDeckCraftGuidance(
             const dualRankBonus = (fusionRankMap.get(c.rank)?.size ?? 0) >= 2 ? 40 : 0;
             return 50 + dualRankBonus + (c.seal !== 'none' ? 25 : 0) + c.rank;
           },
+          (c) =>
+            (fusionRankMap.get(c.rank)?.size ?? 0) >= 2
+              ? '双元同点核心·拓印稳融合'
+              : '双元主力牌·拓印增厚',
           4,
         ),
-        apply_seal: pickEligibleIds(
+        apply_seal: pickEligibleTargets(
           'apply_seal',
           dyeTarget,
           activeSealForFilter,
@@ -4388,9 +4453,13 @@ export function computeShopDeckCraftGuidance(
                 ((fusionRankMap.get(c.rank)?.size ?? 0) >= 2 ? 30 : 0) +
                 c.rank
               : 0,
+          (c) =>
+            (fusionRankMap.get(c.rank)?.size ?? 0) >= 2
+              ? '双元高点核心·封蜡放大'
+              : '双元主力牌·封蜡提伤',
           4,
         ),
-        tune_up: pickEligibleIds(
+        tune_up: pickEligibleTargets(
           'tune_up',
           dyeTarget,
           activeSealForFilter,
@@ -4399,9 +4468,10 @@ export function computeShopDeckCraftGuidance(
             const nextEls = fusionRankMap.get(c.rank + 1);
             return nextEls && !nextEls.has(c.element) ? 100 + c.rank : 0;
           },
+          () => '升点凑双元同点·稳融合',
           4,
         ),
-        tune_down: pickEligibleIds(
+        tune_down: pickEligibleTargets(
           'tune_down',
           dyeTarget,
           activeSealForFilter,
@@ -4410,9 +4480,10 @@ export function computeShopDeckCraftGuidance(
             const prevEls = fusionRankMap.get(c.rank - 1);
             return prevEls && !prevEls.has(c.element) ? 100 + c.rank : 0;
           },
+          () => '降点凑双元同点·稳融合',
           4,
         ),
-      },
+      }),
     };
   }
 
@@ -4423,6 +4494,7 @@ export function computeShopDeckCraftGuidance(
     const elCount = elementCounts[targetEl];
     const pct = Math.round((elCount / Math.max(1, total)) * 100);
     const elName = ELEMENT_META[targetEl].name;
+    const dyeTargetName = ELEMENT_META[dyeTarget].name;
     const recommendedModes: ActiveDeckCraftMode[] =
       pct < 55 ? ['dye', 'incinerate'] : ['duplicate', 'apply_seal'];
     const summaryText =
@@ -4436,50 +4508,56 @@ export function computeShopDeckCraftGuidance(
       recommendedModes,
       recommendedSeal,
       defaultDyeElement: targetEl,
-      recommendedCardIdsByMode: {
-        incinerate: pickEligibleIds(
+      ...packCraftTargets({
+        incinerate: pickEligibleTargets(
           'incinerate',
           dyeTarget,
           activeSealForFilter,
           (c) => (c.element !== targetEl ? (c.seal === 'none' ? 100 : 20) + (11 - c.rank) : 0),
+          () => '异色杂牌·焚化提纯',
           6,
         ),
-        dye: pickEligibleIds(
+        dye: pickEligibleTargets(
           'dye',
           dyeTarget,
           activeSealForFilter,
           (c) => (c.element !== dyeTarget ? (c.seal === 'none' ? 100 : 40) + c.rank : 0),
+          () => `转为${dyeTargetName}牌·拉高同素率`,
           6,
         ),
-        duplicate: pickEligibleIds(
+        duplicate: pickEligibleTargets(
           'duplicate',
           dyeTarget,
           activeSealForFilter,
           (c) => (c.element === targetEl ? 50 + (c.seal !== 'none' ? 35 : 0) + c.rank : 0),
+          () => `核心${elName}牌·拓印增厚`,
           4,
         ),
-        apply_seal: pickEligibleIds(
+        apply_seal: pickEligibleTargets(
           'apply_seal',
           dyeTarget,
           activeSealForFilter,
           (c) => (c.element === targetEl ? (c.seal === 'none' ? 100 : 10) + c.rank : 0),
+          () => `高点${elName}牌·封蜡放大`,
           4,
         ),
-        tune_up: pickEligibleIds(
+        tune_up: pickEligibleTargets(
           'tune_up',
           dyeTarget,
           activeSealForFilter,
           (c) => (c.element === targetEl ? 60 + (11 - c.rank) : 0),
+          () => `低点${elName}牌·升点补分`,
           4,
         ),
-        tune_down: pickEligibleIds(
+        tune_down: pickEligibleTargets(
           'tune_down',
           dyeTarget,
           activeSealForFilter,
           () => 0,
+          () => '',
           4,
         ),
-      },
+      }),
     };
   }
 
@@ -4491,6 +4569,7 @@ export function computeShopDeckCraftGuidance(
     });
     const defaultDyeElement: ElementType = hasThunderWick ? 'thunder' : 'ember';
     const dyeTarget = options?.activeDyeElement ?? defaultDyeElement;
+    const dyeTargetName = ELEMENT_META[dyeTarget].name;
     const thunderCount = elementCounts.thunder;
     const thunderPct = Math.round((thunderCount / Math.max(1, total)) * 100);
 
@@ -4506,7 +4585,7 @@ export function computeShopDeckCraftGuidance(
       }
     }
     const hasRankGap = maxRankCount - minMidCount >= 2;
-    const tuneUpIds = pickEligibleIds(
+    const tuneUpTargets = pickEligibleTargets(
       'tune_up',
       dyeTarget,
       activeSealForFilter,
@@ -4517,9 +4596,10 @@ export function computeShopDeckCraftGuidance(
         if (diff <= 0 && c.rank !== 1) return 0;
         return 60 + Math.max(0, diff) * 25 + (c.rank === 1 ? 30 : 0);
       },
+      () => '邻近缺口·调点补顺',
       4,
     );
-    const tuneDownIds = pickEligibleIds(
+    const tuneDownTargets = pickEligibleTargets(
       'tune_down',
       dyeTarget,
       activeSealForFilter,
@@ -4530,10 +4610,11 @@ export function computeShopDeckCraftGuidance(
         if (diff <= 0 && c.rank !== maxDeckRank) return 0;
         return 60 + Math.max(0, diff) * 25 + (c.rank === maxDeckRank ? 30 : 0);
       },
+      () => '邻近缺口·调点补顺',
       4,
     );
     const bestTuneMode: ActiveDeckCraftMode =
-      tuneDownIds.length > tuneUpIds.length ? 'tune_down' : 'tune_up';
+      tuneDownTargets.ids.length > tuneUpTargets.ids.length ? 'tune_down' : 'tune_up';
     const recommendedModes: ActiveDeckCraftMode[] =
       hasThunderWick && thunderPct < 35
         ? ['dye', 'incinerate']
@@ -4553,8 +4634,8 @@ export function computeShopDeckCraftGuidance(
       recommendedModes,
       recommendedSeal,
       defaultDyeElement,
-      recommendedCardIdsByMode: {
-        incinerate: pickEligibleIds(
+      ...packCraftTargets({
+        incinerate: pickEligibleTargets(
           'incinerate',
           dyeTarget,
           activeSealForFilter,
@@ -4566,9 +4647,10 @@ export function computeShopDeckCraftGuidance(
             if (!isEdge && cnt <= 3) return 0;
             return unsealed + nonBound + (isEdge ? 50 : 0) + cnt * 8;
           },
+          (c) => (c.rank === 1 || c.rank === maxDeckRank ? '边缘端号·焚化聚中段' : '冗余重号·焚化清牌'),
           6,
         ),
-        dye: pickEligibleIds(
+        dye: pickEligibleTargets(
           'dye',
           dyeTarget,
           activeSealForFilter,
@@ -4577,11 +4659,15 @@ export function computeShopDeckCraftGuidance(
             const isMid = c.rank >= midLow && c.rank <= midHigh;
             return (isMid ? 100 : 40) + (c.seal === 'none' ? 15 : 0) + c.rank;
           },
+          (c) =>
+            c.rank >= midLow && c.rank <= midHigh
+              ? `中段连号·转${dyeTargetName}吃加成`
+              : `转为${dyeTargetName}牌·增幅顺子`,
           6,
         ),
-        tune_up: tuneUpIds,
-        tune_down: tuneDownIds,
-        duplicate: pickEligibleIds(
+        tune_up: tuneUpTargets,
+        tune_down: tuneDownTargets,
+        duplicate: pickEligibleTargets(
           'duplicate',
           dyeTarget,
           activeSealForFilter,
@@ -4591,9 +4677,10 @@ export function computeShopDeckCraftGuidance(
             const thinBonus = Math.max(0, 6 - (rankCounts.get(c.rank) ?? 0)) * 20;
             return thinBonus + (hasThunderWick && c.element === 'thunder' ? 40 : 15) + (c.seal !== 'none' ? 20 : 0);
           },
+          () => '缺口关键点·拓印补顺',
           4,
         ),
-        apply_seal: pickEligibleIds(
+        apply_seal: pickEligibleTargets(
           'apply_seal',
           dyeTarget,
           activeSealForFilter,
@@ -4605,16 +4692,39 @@ export function computeShopDeckCraftGuidance(
               (hasThunderWick && c.element === 'thunder' ? 35 : 0)
             );
           },
+          (c) =>
+            c.rank >= 4 && c.rank <= Math.min(7, maxDeckRank)
+              ? '中段核心连号·封蜡放大'
+              : '顺子关键牌·封蜡提伤',
           4,
         ),
-      },
+      }),
     };
   }
 
+  // [BUILD-UX-5] 2–3 烬激活共鸣时也会把 two_pair 写入 targetHandTypes；若明确持有伴弃/大散牌核心芯
+  // 且未持有同点重牌/两对专精芯，优先直通 Branch 5 伴弃/泼墨分支，避免被 two_pair 截胡。
+  const hasCompanionCoreWick =
+    wickIdSet.has('wick_ash_kiln') ||
+    wickIdSet.has('wick_all_in_ink') ||
+    wickIdSet.has('wick_lone_candle') ||
+    wickIdSet.has('wick_scorch_seal');
+  const hasHeavyRankOrTwoPairSpecialistWick =
+    wickIdSet.has('wick_double_echo') ||
+    wickIdSet.has('wick_ghost_needle') ||
+    wickIdSet.has('wick_paper_mask') ||
+    wickIdSet.has('wick_boss_shears') ||
+    wickIdSet.has('wick_shadow_follow');
+  const prioritizeCompanionDiscard =
+    profile.prefersCompanionDiscard &&
+    hasCompanionCoreWick &&
+    !hasHeavyRankOrTwoPairSpecialistWick;
+
   // 4. 三条系 / 两对葫芦构筑（影门 / 暗针 / 纸面具 / 剪灯煞 / 双响 / 单烬）
   if (
-    profile.targetHandTypes.includes('three_of_a_kind') ||
-    profile.targetHandTypes.includes('two_pair')
+    !prioritizeCompanionDiscard &&
+    (profile.targetHandTypes.includes('three_of_a_kind') ||
+      profile.targetHandTypes.includes('two_pair'))
   ) {
     const isTrips = profile.targetHandTypes.includes('three_of_a_kind');
     const prefersSmallRanks = wickIdSet.has('wick_ghost_needle');
@@ -4624,6 +4734,7 @@ export function computeShopDeckCraftGuidance(
     });
     const defaultDyeElement: ElementType = hasShadowWick ? 'shadow' : 'ember';
     const dyeTarget = options?.activeDyeElement ?? defaultDyeElement;
+    const dyeTargetName = ELEMENT_META[dyeTarget].name;
 
     let focusRank = prefersSmallRanks ? 3 : maxDeckRank;
     let bestFocusScore = -1;
@@ -4651,8 +4762,8 @@ export function computeShopDeckCraftGuidance(
       recommendedModes: ['duplicate', 'incinerate'],
       recommendedSeal,
       defaultDyeElement,
-      recommendedCardIdsByMode: {
-        duplicate: pickEligibleIds(
+      ...packCraftTargets({
+        duplicate: pickEligibleTargets(
           'duplicate',
           dyeTarget,
           activeSealForFilter,
@@ -4664,9 +4775,15 @@ export function computeShopDeckCraftGuidance(
               (c.seal !== 'none' ? 30 : 0)
             );
           },
+          () =>
+            prefersSmallRanks
+              ? '暗针小点主力·拓印冲重牌'
+              : isTrips
+                ? '主攻同点·拓印冲重牌'
+                : '主攻同点·拓印稳两对',
           4,
         ),
-        incinerate: pickEligibleIds(
+        incinerate: pickEligibleTargets(
           'incinerate',
           dyeTarget,
           activeSealForFilter,
@@ -4681,23 +4798,26 @@ export function computeShopDeckCraftGuidance(
               (prefersSmallRanks ? c.rank : 11 - c.rank)
             );
           },
+          () => '非主攻杂点·焚化提纯',
           6,
         ),
-        tune_up: pickEligibleIds(
+        tune_up: pickEligibleTargets(
           'tune_up',
           dyeTarget,
           activeSealForFilter,
           (c) => (c.rank === focusRank - 1 ? 120 + (c.element === defaultDyeElement ? 30 : 0) : 0),
+          () => '邻点上调成主攻点',
           4,
         ),
-        tune_down: pickEligibleIds(
+        tune_down: pickEligibleTargets(
           'tune_down',
           dyeTarget,
           activeSealForFilter,
           (c) => (c.rank === focusRank + 1 ? 120 + (c.element === defaultDyeElement ? 30 : 0) : 0),
+          () => '邻点下调成主攻点',
           4,
         ),
-        dye: pickEligibleIds(
+        dye: pickEligibleTargets(
           'dye',
           dyeTarget,
           activeSealForFilter,
@@ -4705,9 +4825,10 @@ export function computeShopDeckCraftGuidance(
             c.element !== dyeTarget && (c.rank === focusRank || (prefersSmallRanks && c.rank <= 3))
               ? 100 + (c.rank === focusRank ? 30 : 0)
               : 0,
+          () => `主攻点转${dyeTargetName}·吃门派加成`,
           4,
         ),
-        apply_seal: pickEligibleIds(
+        apply_seal: pickEligibleTargets(
           'apply_seal',
           dyeTarget,
           activeSealForFilter,
@@ -4715,24 +4836,27 @@ export function computeShopDeckCraftGuidance(
             c.rank === focusRank || (prefersSmallRanks && c.rank <= 3)
               ? (c.seal === 'none' ? 100 : 10) + (c.rank === focusRank ? 30 : 0)
               : 0,
+          () => '主攻核心同点·封蜡放大',
           4,
         ),
-      },
+      }),
     };
   }
 
-  // 5. 伴弃换牌 / 大散牌专精（燃灰窑 / 泼墨全收）
+  // 5. 伴弃换牌 / 大散牌专精（燃灰窑 / 孤烛 / 泼墨全收）
   if (!profile.prefersCompanionDiscard) {
     return null;
   }
   const isAllIn = wickIdSet.has('wick_all_in_ink');
   const defaultDyeElement: ElementType = 'ember';
   const dyeTarget = options?.activeDyeElement ?? defaultDyeElement;
+  const dyeTargetName = ELEMENT_META[dyeTarget].name;
   const finalSeal: ActiveWaxSeal = isAllIn
     ? wickIdSet.has('wick_celadon_glaze')
       ? 'glaze'
       : 'cinnabar'
     : 'ink_seal';
+  const branch5SealFilter = options?.activeSeal ?? finalSeal;
   const sealName = WAX_SEALS[finalSeal].name;
   const summaryText = isAllIn
     ? `大散牌全牌计分 · 优先给高点牌印「${sealName}」或「拓印」高点蜡封牌`
@@ -4744,52 +4868,65 @@ export function computeShopDeckCraftGuidance(
     recommendedModes: ['apply_seal', 'duplicate'],
     recommendedSeal: finalSeal,
     defaultDyeElement,
-    recommendedCardIdsByMode: {
-      apply_seal: pickEligibleIds(
+    ...packCraftTargets({
+      apply_seal: pickEligibleTargets(
         'apply_seal',
         dyeTarget,
-        activeSealForFilter,
+        branch5SealFilter,
         (c) => (c.seal === 'none' ? 100 + (isAllIn ? c.rank : 11 - c.rank) : 0),
+        () => (isAllIn ? '高点主力·印蜡放大' : '低点伴弃·封墨增抽'),
         6,
       ),
-      duplicate: pickEligibleIds(
+      duplicate: pickEligibleTargets(
         'duplicate',
         dyeTarget,
-        activeSealForFilter,
+        branch5SealFilter,
         (c) =>
           (c.seal === finalSeal ? 120 : c.seal !== 'none' ? 60 : 20) +
           (isAllIn ? c.rank : 11 - c.rank),
+        (c) =>
+          isAllIn
+            ? c.seal !== 'none'
+              ? '高点蜡封主力·拓印放大'
+              : '高点主力牌·拓印增厚'
+            : c.seal === finalSeal
+              ? '墨封伴弃牌·拓印增抽'
+              : '低点伴弃牌·拓印增厚',
         4,
       ),
-      incinerate: pickEligibleIds(
+      incinerate: pickEligibleTargets(
         'incinerate',
         dyeTarget,
-        activeSealForFilter,
+        branch5SealFilter,
         (c) => (c.seal === 'none' ? 50 + (isAllIn ? 11 - c.rank : c.rank) : 0),
+        () => (isAllIn ? '低点素牌·焚化提均点' : '无封杂牌·焚化缩牌库'),
         4,
       ),
-      dye: pickEligibleIds(
+      dye: pickEligibleTargets(
         'dye',
         dyeTarget,
-        activeSealForFilter,
+        branch5SealFilter,
         (c) => (c.element !== dyeTarget ? 50 + c.rank : 0),
+        () => (dyeTarget === 'ember' ? '转为烬牌·吃烬门加成' : `转为${dyeTargetName}牌·统一元素`),
         4,
       ),
-      tune_up: pickEligibleIds(
+      tune_up: pickEligibleTargets(
         'tune_up',
         dyeTarget,
-        activeSealForFilter,
+        branch5SealFilter,
         (c) => (isAllIn ? 60 + c.rank : 0),
+        () => '高点主力·升点冲伤',
         4,
       ),
-      tune_down: pickEligibleIds(
+      tune_down: pickEligibleTargets(
         'tune_down',
         dyeTarget,
-        activeSealForFilter,
+        branch5SealFilter,
         () => 0,
+        () => '',
         4,
       ),
-    },
+    }),
   };
 }
 

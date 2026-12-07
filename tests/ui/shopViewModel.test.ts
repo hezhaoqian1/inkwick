@@ -13300,4 +13300,531 @@ describe('Shop ViewModel (src/ui/shopViewModel.ts)', () => {
       ui.destroy();
     }
   });
+
+  it('[BUILD-UX-5] 修复烬门伴弃流改牌指引不被两对截胡，补齐 5 流派逐卡理由、改牌态置顶荐牌与拓印 x/6 份数角标', () => {
+    const rng = new SeededRng('build-ux-5-craft-pin-copy');
+    const basePlayer = createInitialShopPlayer('lantern_bearer', 260);
+    const shopN3 = openNightShop(3, basePlayer, [], rng);
+    const allCraftModes = [
+      'incinerate',
+      'dye',
+      'duplicate',
+      'apply_seal',
+      'tune_up',
+      'tune_down',
+    ] as const;
+    const forbiddenEnRe =
+      /\b(ember|frost|thunder|shadow|misc|high_card|pair|two_pair|three_of_a_kind|straight|flush|full_house|four_of_a_kind|straight_flush|five_of_a_kind|gold_wax|glaze|cinnabar|ink_seal|incinerate|duplicate|apply_seal|tune_up|tune_down|dye)\b/i;
+
+    const assertGuidanceReasonsValid = (
+      guidance: ReturnType<typeof computeShopDeckCraftGuidance>,
+      label: string,
+    ): void => {
+      expect(guidance, `${label} guidance should not be null`).not.toBeNull();
+      const g = guidance!;
+      expect(g.recommendedCardReasonsByMode, `${label} should provide recommendedCardReasonsByMode`).toBeDefined();
+      for (const mode of allCraftModes) {
+        const ids = g.recommendedCardIdsByMode[mode];
+        const reasonMap = g.recommendedCardReasonsByMode[mode];
+        expect(
+          Object.keys(reasonMap).sort(),
+          `${label}/${mode} reason keys must exactly match recommendedCardIdsByMode`,
+        ).toEqual([...ids].sort());
+        for (const cid of ids) {
+          const reason = reasonMap[cid]!;
+          expect(
+            reason.length,
+            `${label}/${mode}/${cid} reason "${reason}" must be 6..14 chars`,
+          ).toBeGreaterThanOrEqual(6);
+          expect(
+            reason.length,
+            `${label}/${mode}/${cid} reason "${reason}" must be 6..14 chars`,
+          ).toBeLessThanOrEqual(14);
+          expect(reason, `${label}/${mode}/${cid} reason must be pure Chinese`).not.toMatch(
+            forbiddenEnRe,
+          );
+          expect(reason, `${label}/${mode}/${cid} reason must contain no ASCII words`).not.toMatch(
+            /[A-Za-z_]{2,}/,
+          );
+        }
+      }
+    };
+
+    // 1. 子功能 1 回归：2 烬 + 燃灰窑 / 3 烬 + 燃灰窑 / 2 烬 + 孤烛 / 2 烬 + 泼墨全收 不被 two_pair 截胡
+    const deckWithSealedLow = basePlayer.deck.map((c) =>
+      c.element === 'ember' && c.rank === 1 ? { ...c, seal: 'ink_seal' as const } : c,
+    );
+    const deckById = new Map(deckWithSealedLow.map((c) => [c.id, c]));
+
+    const ember2AshKilnPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      deck: deckWithSealedLow,
+      wicks: [
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+        { id: 'wick_ash_kiln', sect: 'ember', stacks: 0 },
+      ],
+    };
+    const ember2AshKiln = computeShopDeckCraftGuidance(shopN3, ember2AshKilnPlayer)!;
+    expect(ember2AshKiln).not.toBeNull();
+    expect(ember2AshKiln.recommendedModes).toEqual(['apply_seal', 'duplicate']);
+    expect(ember2AshKiln.recommendedSeal).toBe('ink_seal');
+    expect(ember2AshKiln.summaryText).toContain('伴弃');
+    expect(ember2AshKiln.summaryText).toContain('墨封');
+    expect(ember2AshKiln.summaryText).not.toContain('主攻');
+    expect(ember2AshKiln.recommendedCardIdsByMode.apply_seal.length).toBeGreaterThan(0);
+    const ember2Vm = buildDeckOverviewViewModel(shopN3, ember2AshKilnPlayer);
+    for (const cid of ember2AshKiln.recommendedCardIdsByMode.apply_seal) {
+      const card = deckById.get(cid)!;
+      expect(card.rank).toBeLessThanOrEqual(3);
+      expect(card.seal).toBe('none');
+      expect(
+        getDeckCardActionEligibility(card, 'apply_seal', ember2Vm, {
+          sealTarget: ember2AshKiln.recommendedSeal ?? 'ink_seal',
+        }).eligible,
+      ).toBe(true);
+    }
+    assertGuidanceReasonsValid(ember2AshKiln, '2烬+燃灰窑');
+
+    const ember3AshKiln = computeShopDeckCraftGuidance(shopN3, {
+      ...ember2AshKilnPlayer,
+      wicks: [
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+        { id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 0 },
+        { id: 'wick_ash_kiln', sect: 'ember', stacks: 0 },
+      ],
+    })!;
+    expect(ember3AshKiln.recommendedModes).toEqual(['apply_seal', 'duplicate']);
+    expect(ember3AshKiln.recommendedSeal).toBe('ink_seal');
+    assertGuidanceReasonsValid(ember3AshKiln, '3烬+燃灰窑');
+
+    const ember2LoneCandlePlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      deck: deckWithSealedLow,
+      wicks: [
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+        { id: 'wick_lone_candle', sect: 'ember', stacks: 0 },
+      ],
+    };
+    const ember2LoneCandle = computeShopDeckCraftGuidance(shopN3, ember2LoneCandlePlayer)!;
+    expect(ember2LoneCandle).not.toBeNull();
+    expect(ember2LoneCandle.recommendedModes).toEqual(['apply_seal', 'duplicate']);
+    expect(ember2LoneCandle.recommendedSeal).toBe('ink_seal');
+    expect(ember2LoneCandle.summaryText).toContain('伴弃');
+    expect(ember2LoneCandle.recommendedCardIdsByMode.apply_seal.length).toBeGreaterThan(0);
+    const loneVm = buildDeckOverviewViewModel(shopN3, ember2LoneCandlePlayer);
+    for (const cid of ember2LoneCandle.recommendedCardIdsByMode.apply_seal) {
+      const card = deckById.get(cid)!;
+      expect(card.rank).toBeLessThanOrEqual(3);
+      expect(card.seal).not.toBe('ink_seal');
+      expect(
+        getDeckCardActionEligibility(card, 'apply_seal', loneVm, {
+          sealTarget: ember2LoneCandle.recommendedSeal ?? 'ink_seal',
+        }).eligible,
+      ).toBe(true);
+    }
+    assertGuidanceReasonsValid(ember2LoneCandle, '2烬+孤烛');
+
+    // 2 烬 + 烙印（wick_scorch_seal）-> 进入 Branch 5 伴弃流
+    const ember2ScorchSeal = computeShopDeckCraftGuidance(shopN3, {
+      ...basePlayer,
+      deck: deckWithSealedLow,
+      wicks: [
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+        { id: 'wick_scorch_seal', sect: 'ember', stacks: 0 },
+      ],
+    })!;
+    expect(ember2ScorchSeal.recommendedModes).toEqual(['apply_seal', 'duplicate']);
+    expect(ember2ScorchSeal.recommendedSeal).toBe('ink_seal');
+    assertGuidanceReasonsValid(ember2ScorchSeal, '2烬+烙印');
+
+    // 2 烬 + 泼墨全收 -> 进入 Branch 5 大散牌分支（推朱砂 + 高点牌），且墨封冲突牌命中焚化互斥理由
+    const inkSealedCardId = deckWithSealedLow.find((c) => c.seal === 'ink_seal')!.id;
+    const ember2AllIn = computeShopDeckCraftGuidance(shopN3, {
+      ...basePlayer,
+      deck: deckWithSealedLow,
+      wicks: [
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+        { id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 0 },
+        { id: 'wick_all_in_ink', sect: 'misc', stacks: 0 },
+      ],
+    })!;
+    expect(ember2AllIn.recommendedModes).toEqual(['apply_seal', 'duplicate']);
+    expect(ember2AllIn.recommendedSeal).toBe('cinnabar');
+    expect(ember2AllIn.summaryText).toContain('大散牌');
+    const firstAllInSealCard = deckById.get(ember2AllIn.recommendedCardIdsByMode.apply_seal[0]!)!;
+    expect(firstAllInSealCard.rank).toBeGreaterThanOrEqual(8);
+    expect(ember2AllIn.recommendedCardIdsByMode.incinerate[0]).toBe(inkSealedCardId);
+    expect(ember2AllIn.recommendedCardReasonsByMode.incinerate[inkSealedCardId]).toBe(
+      '墨封与泼墨冲突·焚化止损',
+    );
+    assertGuidanceReasonsValid(ember2AllIn, '2烬+泼墨全收');
+
+    // 若明确持有两对/重牌专精芯（双响 / 影随），即使同时带燃灰窑仍走两对重牌分支（Branch 4）
+    const ember2WithDoubleEcho = computeShopDeckCraftGuidance(shopN3, {
+      ...basePlayer,
+      wicks: [
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+        { id: 'wick_ash_kiln', sect: 'ember', stacks: 0 },
+        { id: 'wick_double_echo', sect: 'misc', stacks: 0 },
+      ],
+    })!;
+    expect(ember2WithDoubleEcho.recommendedModes).toEqual(['duplicate', 'incinerate']);
+    assertGuidanceReasonsValid(ember2WithDoubleEcho, '2烬+燃灰窑+双响');
+
+    const ember2WithShadowFollow = computeShopDeckCraftGuidance(shopN3, {
+      ...basePlayer,
+      wicks: [
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+        { id: 'wick_ash_kiln', sect: 'ember', stacks: 0 },
+        { id: 'wick_shadow_follow', sect: 'shadow', stacks: 0 },
+      ],
+    })!;
+    expect(ember2WithShadowFollow.recommendedModes).toEqual(['duplicate', 'incinerate']);
+    assertGuidanceReasonsValid(ember2WithShadowFollow, '2烬+燃灰窑+影随');
+
+    // 纯 2 烬无伴弃核心芯仍走两对分支
+    const plainEmber2 = computeShopDeckCraftGuidance(shopN3, {
+      ...basePlayer,
+      wicks: [
+        { id: 'wick_remnant_ember', sect: 'ember', stacks: 0 },
+        { id: 'wick_cinnabar_furnace', sect: 'ember', stacks: 0 },
+      ],
+    })!;
+    expect(plainEmber2.recommendedModes).toEqual(['duplicate', 'incinerate']);
+    assertGuidanceReasonsValid(plainEmber2, '纯2烬');
+
+    // 2. 其余 4 大流派（并蒂融合 / 霜同素 / 惊雷顺子 / 影刻重牌）全部校验 recommendedCardReasonsByMode
+    const fusionGuidance = computeShopDeckCraftGuidance(shopN3, {
+      ...basePlayer,
+      wicks: [{ id: 'wick_dual_ember_frost', sect: 'ember', secondarySect: 'frost', stacks: 0 }],
+    });
+    assertGuidanceReasonsValid(fusionGuidance, '并蒂融合');
+
+    const frostGuidance = computeShopDeckCraftGuidance(shopN3, {
+      ...basePlayer,
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_celadon_glaze', sect: 'frost', stacks: 0 },
+      ],
+    });
+    assertGuidanceReasonsValid(frostGuidance, '霜同素');
+
+    const gapDeck = basePlayer.deck.map((c) =>
+      c.rank === 5 ? { ...c, rank: 4 as Card['rank'] } : c,
+    );
+    const thunderGuidance = computeShopDeckCraftGuidance(shopN3, {
+      ...basePlayer,
+      deck: gapDeck,
+      wicks: [
+        { id: 'wick_copper_bell', sect: 'thunder', stacks: 0 },
+        { id: 'wick_thunder_roar', sect: 'thunder', stacks: 0 },
+      ],
+    });
+    expect(thunderGuidance!.recommendedCardIdsByMode.tune_up.length).toBeGreaterThan(0);
+    expect(thunderGuidance!.recommendedCardIdsByMode.tune_down.length).toBeGreaterThan(0);
+    assertGuidanceReasonsValid(thunderGuidance, '惊雷顺子');
+
+    const shadowGuidance = computeShopDeckCraftGuidance(shopN3, {
+      ...basePlayer,
+      wicks: [
+        { id: 'wick_ghost_needle', sect: 'shadow', stacks: 0 },
+        { id: 'wick_paper_mask', sect: 'shadow', stacks: 0 },
+      ],
+    });
+    assertGuidanceReasonsValid(shadowGuidance, '影刻重牌');
+
+    // 3. ShopUI DOM 端到端验证：自动置顶「荐」牌 + 悬停逐卡理由 + 拓印 x/6 与 6/6满角标 + 零重复 DOM + N1 守卫 + ART §7
+    class Ux5DomEl {
+      tagName: string;
+      id = '';
+      textContent = '';
+      title = '';
+      type = '';
+      disabled = false;
+      draggable = false;
+      tabIndex = -1;
+      scrollTop = 0;
+      dataset: Record<string, string> = {};
+      style: Record<string, unknown> = { display: '', setProperty: () => {} };
+      children: Ux5DomEl[] = [];
+      ownerDocument: Ux5DomDoc;
+      private classes = new Set<string>();
+      private listeners = new Map<string, Array<() => void>>();
+      classList = {
+        add: (...cs: string[]) => cs.forEach((c) => this.classes.add(c)),
+        remove: (...cs: string[]) => cs.forEach((c) => this.classes.delete(c)),
+        toggle: (c: string, force?: boolean) => {
+          const next = force ?? !this.classes.has(c);
+          if (next) this.classes.add(c);
+          else this.classes.delete(c);
+          return next;
+        },
+        contains: (c: string) => this.classes.has(c),
+      };
+      get className(): string {
+        return [...this.classes].join(' ');
+      }
+      set className(val: string) {
+        this.classes = new Set(val.split(/\s+/).filter(Boolean));
+      }
+      constructor(doc: Ux5DomDoc, tag: string) {
+        this.ownerDocument = doc;
+        this.tagName = tag.toUpperCase();
+      }
+      appendChild(child: Ux5DomEl): Ux5DomEl {
+        this.children.push(child);
+        return child;
+      }
+      append(...nodes: Ux5DomEl[]): void {
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      replaceChildren(...nodes: Ux5DomEl[]): void {
+        this.children = [];
+        nodes.forEach((n) => this.appendChild(n));
+      }
+      remove(): void {}
+      addEventListener(type: string, fn: () => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      click(): void {
+        if (this.disabled) return;
+        for (const fn of this.listeners.get('click') ?? []) fn();
+      }
+      findAll(pred: (el: Ux5DomEl) => boolean): Ux5DomEl[] {
+        const res: Ux5DomEl[] = [];
+        if (pred(this)) res.push(this);
+        for (const c of this.children) res.push(...c.findAll(pred));
+        return res;
+      }
+      findByClass(cls: string): Ux5DomEl | null {
+        if (this.classList.contains(cls)) return this;
+        for (const c of this.children) {
+          const hit = c.findByClass(cls);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      allText(): string {
+        return [this.textContent, ...this.children.map((c) => c.allText())].filter(Boolean).join(' ');
+      }
+    }
+    class Ux5DomDoc {
+      defaultView = null;
+      head: Ux5DomEl;
+      private byId = new Map<string, Ux5DomEl>();
+      constructor() {
+        this.head = new Ux5DomEl(this, 'head');
+      }
+      getElementById(id: string): Ux5DomEl | null {
+        return this.byId.get(id) ?? null;
+      }
+      createElement(tag: string): Ux5DomEl {
+        const el = new Ux5DomEl(this, tag);
+        const self = this;
+        return new Proxy(el, {
+          set(target, prop, value) {
+            if (prop === 'id' && typeof value === 'string' && value) {
+              self.byId.set(value, target);
+            }
+            (target as unknown as Record<PropertyKey, unknown>)[prop] = value;
+            return true;
+          },
+        });
+      }
+    }
+
+    // 构造霜同素牌库：包含 6 张满额「霜 9」（6/6满）、3 张「霜 8」（3/6）、以及位于牌库末尾的低点影/雷杂牌
+    const customDeck: Card[] = [
+      { id: 'c_e10', element: 'ember', rank: 10, seal: 'cinnabar' },
+      { id: 'c_e9', element: 'ember', rank: 9, seal: 'cinnabar' },
+      ...Array.from({ length: 6 }, (_, i) => ({
+        id: `c_f9_${i}`,
+        element: 'frost' as const,
+        rank: 9 as const,
+        seal: 'none' as const,
+      })),
+      ...Array.from({ length: 3 }, (_, i) => ({
+        id: `c_f8_${i}`,
+        element: 'frost' as const,
+        rank: 8 as const,
+        seal: 'glaze' as const,
+      })),
+      { id: 'c_f7', element: 'frost', rank: 7, seal: 'none' },
+      { id: 'c_f6', element: 'frost', rank: 6, seal: 'none' },
+      { id: 'c_f5', element: 'frost', rank: 5, seal: 'none' },
+      { id: 'c_t3', element: 'thunder', rank: 3, seal: 'none' },
+      { id: 'c_t2', element: 'thunder', rank: 2, seal: 'none' },
+      { id: 'c_s1', element: 'shadow', rank: 1, seal: 'none' },
+      { id: 'c_s2', element: 'shadow', rank: 2, seal: 'none' },
+      { id: 'c_s3', element: 'shadow', rank: 3, seal: 'none' },
+      { id: 'c_s4', element: 'shadow', rank: 4, seal: 'none' },
+    ];
+    const domPlayer: ShopPlayerSnapshot = {
+      ...basePlayer,
+      inkDrops: 240,
+      deck: customDeck,
+      wicks: [
+        { id: 'wick_winter_ink', sect: 'frost', stacks: 0 },
+        { id: 'wick_celadon_glaze', sect: 'frost', stacks: 0 },
+      ],
+    };
+    const domShopN2 = openNightShop(2, domPlayer, [], new SeededRng('ux5-dom-n2'));
+    const domGuidance = computeShopDeckCraftGuidance(domShopN2, domPlayer)!;
+
+    const doc = new Ux5DomDoc();
+    const root = new Ux5DomEl(doc, 'div');
+    const ui = new ShopUI();
+    ui.mount(root as unknown as HTMLElement);
+    try {
+      // 3a. 第 1 夜初入指引态保持 is-n1-deferred 与静音指引条不动
+      const domShopN1 = openNightShop(1, domPlayer, [], new SeededRng('ux5-dom-n1'));
+      ui.update(
+        domShopN1,
+        {
+          ...domPlayer,
+          wicks: [{ id: 'wick_winter_ink', sect: 'frost', stacks: 0 }],
+          weapons: domPlayer.weapons.slice(0, 1),
+        },
+        { showFirstShopGuide: true },
+      );
+      expect(root.findByClass('iw-deck-services')?.classList.contains('is-n1-deferred')).toBe(true);
+      expect(root.findByClass('iw-deck-craft-guide')).toBeNull();
+
+      // 3b. 第 2 夜浏览态：无「荐」标、无「x/6」角标、无「已置顶」文案、卡数精确
+      ui.update(domShopN2, domPlayer);
+      const browseOrderIds = root
+        .findAll((el) => el.classList.contains('iw-deck-card'))
+        .map((el) => el.dataset.cardId!);
+      expect(browseOrderIds).toHaveLength(customDeck.length);
+      expect(root.findAll((el) => el.classList.contains('iw-deck-card-rec-tag'))).toHaveLength(0);
+      expect(root.findAll((el) => el.classList.contains('iw-deck-card-copy-tag'))).toHaveLength(0);
+      expect(root.findByClass('iw-deck-craft-guide')?.allText()).not.toContain('已置顶');
+
+      // 3c. 进入「焚化」模式：所有「荐」牌自动置顶至网格最前排（0..pinned-1），同组内保持原排序、总卡数不变且逐卡悬停显示具体原因
+      const incBtn = root.findAll((el) => el.tagName === 'BUTTON' && el.textContent.startsWith('焚化 '))[0]!;
+      incBtn.click();
+      const incCards = root.findAll((el) => el.classList.contains('iw-deck-card'));
+      expect(incCards).toHaveLength(customDeck.length);
+      const incRecTags = root.findAll((el) => el.classList.contains('iw-deck-card-rec-tag'));
+      const incPinnedCount = incRecTags.length;
+      expect(incPinnedCount).toBeGreaterThan(0);
+      expect(incPinnedCount).toBe(domGuidance.recommendedCardIdsByMode.incinerate.length);
+      // 校验同组内严格保持原相对顺序
+      const incRecSet = new Set(domGuidance.recommendedCardIdsByMode.incinerate);
+      const expectedIncOrder = [
+        ...browseOrderIds.filter((id) => incRecSet.has(id)),
+        ...browseOrderIds.filter((id) => !incRecSet.has(id)),
+      ];
+      expect(incCards.map((el) => el.dataset.cardId!)).toEqual(expectedIncOrder);
+      // 全部荐牌位于前 incPinnedCount 个位置，后续卡片全部无荐标
+      for (let i = 0; i < incCards.length; i++) {
+        const cardEl = incCards[i]!;
+        const hasRec = cardEl.classList.contains('is-craft-rec');
+        expect(hasRec, `incinerate card index ${i} (${cardEl.dataset.cardId})`).toBe(
+          i < incPinnedCount,
+        );
+        if (hasRec) {
+          const expectedReason = domGuidance.recommendedCardReasonsByMode.incinerate[cardEl.dataset.cardId!]!;
+          expect(cardEl.title).toContain(expectedReason);
+          expect(cardEl.title).not.toContain('当前构筑推荐改造目标');
+        }
+      }
+      // 原来排在末尾的 shadow 1 杂牌（c_s1）已被置顶到前排
+      expect(
+        incCards.slice(0, incPinnedCount).some((el) => el.dataset.cardId === 'c_s1'),
+      ).toBe(true);
+      expect(root.findByClass('iw-deck-craft-guide')?.allText()).toContain(
+        `已置顶 ${incPinnedCount} 张「荐」目标`,
+      );
+      expect(root.findAll((el) => el.classList.contains('iw-deck-card-copy-tag'))).toHaveLength(0);
+
+      // 3d. 进入「拓印」模式：荐牌置顶 + 每张牌渲染 x/6 角标（3/6 与 6/6满）+ 满额卡禁选不挂荐标
+      const dupBtn = root.findAll((el) => el.tagName === 'BUTTON' && el.textContent.startsWith('拓印 '))[0]!;
+      dupBtn.click();
+      const dupGrid = root.findByClass('iw-deck-grid');
+      expect(dupGrid?.classList.contains('is-dup-mode')).toBe(true);
+      const dupCards = root.findAll((el) => el.classList.contains('iw-deck-card'));
+      expect(dupCards).toHaveLength(customDeck.length);
+      const dupRecTags = root.findAll((el) => el.classList.contains('iw-deck-card-rec-tag'));
+      const dupPinnedCount = dupRecTags.length;
+      expect(dupPinnedCount).toBeGreaterThan(0);
+      expect(dupPinnedCount).toBe(domGuidance.recommendedCardIdsByMode.duplicate.length);
+      expect(root.findByClass('iw-deck-craft-guide')?.allText()).toContain(
+        `已置顶 ${dupPinnedCount} 张「荐」目标`,
+      );
+
+      for (let i = 0; i < dupCards.length; i++) {
+        const cardEl = dupCards[i]!;
+        const hasRec = cardEl.classList.contains('is-craft-rec');
+        expect(hasRec, `duplicate card index ${i} (${cardEl.dataset.cardId})`).toBe(
+          i < dupPinnedCount,
+        );
+        expect(cardEl.classList.contains('has-copy-tag')).toBe(true);
+        const copyTags = cardEl.findAll((el) => el.classList.contains('iw-deck-card-copy-tag'));
+        expect(copyTags).toHaveLength(1);
+        if (hasRec) {
+          const expectedReason = domGuidance.recommendedCardReasonsByMode.duplicate[cardEl.dataset.cardId!]!;
+          expect(cardEl.title).toContain(expectedReason);
+          expect(cardEl.title).not.toContain('当前构筑推荐改造目标');
+        }
+      }
+
+      // 校验 3 份「霜 8」显示 3/6（无 is-capped），6 份「霜 9」显示 6/6满（有 is-capped 且禁选无荐标）
+      const f8CardEl = dupCards.find((el) => el.dataset.cardId === 'c_f8_0')!;
+      const f8CopyTag = f8CardEl.findByClass('iw-deck-card-copy-tag')!;
+      expect(f8CopyTag.textContent).toBe('3/6');
+      expect(f8CopyTag.classList.contains('is-capped')).toBe(false);
+
+      const f9CardEl = dupCards.find((el) => el.dataset.cardId === 'c_f9_0')!;
+      const f9CopyTag = f9CardEl.findByClass('iw-deck-card-copy-tag')!;
+      expect(f9CopyTag.textContent).toBe('6/6满');
+      expect(f9CopyTag.classList.contains('is-capped')).toBe(true);
+      expect(f9CardEl.classList.contains('is-ineligible')).toBe(true);
+      expect(f9CardEl.classList.contains('is-craft-rec')).toBe(false);
+
+      // 切换「按点数」排序下仍保持荐牌置顶且总卡数不变
+      const sortByRankBtn = root.findAll(
+        (el) => el.classList.contains('iw-deck-sort-btn') && el.textContent === '按点数',
+      )[0]!;
+      sortByRankBtn.click();
+      const dupRankCards = root.findAll((el) => el.classList.contains('iw-deck-card'));
+      expect(dupRankCards).toHaveLength(customDeck.length);
+      for (let i = 0; i < dupRankCards.length; i++) {
+        expect(dupRankCards[i]!.classList.contains('is-craft-rec')).toBe(i < dupPinnedCount);
+      }
+
+      // 退出拓印模式回到 browse：恢复原序、清除已置顶文案与 x/6 角标
+      const cancelBtn = root.findAll((el) => el.tagName === 'BUTTON' && el.textContent === '取消')[0]!;
+      cancelBtn.click();
+      expect(root.findAll((el) => el.classList.contains('iw-deck-card-copy-tag'))).toHaveLength(0);
+      expect(root.findAll((el) => el.classList.contains('iw-deck-card-rec-tag'))).toHaveLength(0);
+      expect(root.findByClass('iw-deck-craft-guide')?.allText()).not.toContain('已置顶');
+
+      // 校验 DOM 全文本零英文枚举泄漏
+      expect(root.allText()).not.toMatch(forbiddenEnRe);
+
+      // 3e. ART §7 样式校验：新增规则 100% 实底不透明、零 vw/vh、零红橙
+      const css = doc.getElementById(UI_STYLE_ELEMENT_ID)?.textContent ?? '';
+      expect(css).not.toMatch(/\d+(vw|vh)\b/i);
+      for (const selRe of [
+        /\.iw-deck-grid\.is-dup-mode\s*\{[^}]*\}/,
+        /\.iw-deck-card\.has-copy-tag\s*\{[^}]*\}/,
+        /\.iw-deck-card-copy-tag\s*\{[^}]*\}/,
+        /\.iw-deck-card-copy-tag\.is-capped\s*\{[^}]*\}/,
+      ]) {
+        const rule = css.match(selRe)?.[0] ?? '';
+        expect(rule.length, `missing CSS rule for ${selRe}`).toBeGreaterThan(0);
+        expect(rule, `ART §7 solid opaque background required for ${selRe}`).not.toMatch(
+          /rgba\(|hsla\(|backdrop-filter/i,
+        );
+        expect(rule, `ART §7 no red/orange for ${selRe}`).not.toMatch(
+          /#C8412D|200,\s*65,\s*45|255,\s*60|red|orange/i,
+        );
+      }
+    } finally {
+      ui.destroy();
+    }
+  });
 });

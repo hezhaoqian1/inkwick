@@ -4649,6 +4649,36 @@ const INKWICK_UI_CSS = `
   pointer-events: none;
   z-index: 4;
 }
+.iw-deck-grid.is-dup-mode {
+  row-gap: 11px;
+  padding-bottom: 6px;
+}
+.iw-deck-card.has-copy-tag {
+  padding-bottom: 11px;
+}
+.iw-deck-card-copy-tag {
+  position: absolute;
+  bottom: -4px;
+  right: -4px;
+  padding: 0 4px;
+  height: 13px;
+  line-height: 13px;
+  border-radius: 999px;
+  font-size: 8.5px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  background: ${UI_THEME.inkBlack};
+  color: #E7DEC9;
+  border: 1px solid #8D8272;
+  pointer-events: none;
+  z-index: 3;
+}
+.iw-deck-card-copy-tag.is-capped {
+  background: #3E3323;
+  color: #F6DC9E;
+  border-color: ${UI_THEME.lanternWarm};
+}
 .iw-deck-added-banner {
   padding: 4px 8px;
   border-radius: 6px;
